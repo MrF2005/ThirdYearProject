@@ -1,0 +1,5 @@
+enum34==1.1.10
+numpy==2.0.2
+opencv-python==5.0.0.93
+pyniryo==1.2.5
+typing_extensions==4.16.0
