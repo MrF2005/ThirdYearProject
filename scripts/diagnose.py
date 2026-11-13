@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
-from pyniryo import NiryoRobot
+from execution.connection import broker_available, connect
 
 from execution import Executor
 from execution.calibration import calibrate_robot
@@ -54,11 +54,17 @@ def main():
     args = ap.parse_args()
 
     section(1, "Network")
-    ip = check_network(args.host)
-    if ip is None:
-        sys.exit(1)
+    if broker_available():
+        # The robot is held by robot_server.py or vision_gui.py: a raw test connection would
+        # only queue behind it, so check through the shared connection instead.
+        print("  OK   Shared robot connection available (robot_server.py or vision_gui.py)")
+        ip = args.host
+    else:
+        ip = check_network(args.host)
+        if ip is None:
+            sys.exit(1)
 
-    robot = NiryoRobot(ip)
+    robot = connect(ip)
     try:
         try:
             robot.clear_collision_detected()

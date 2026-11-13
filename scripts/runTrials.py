@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
-from pyniryo import NiryoRobot
+from execution.connection import connect
 from perception import Perception
 from task_logic import TaskLogic
 from execution import Executor, record_pose, ensure_ready
@@ -106,7 +106,7 @@ def main():
     ap.add_argument("--dx", type=float, default=0.0)
     ap.add_argument("--dy", type=float, default=-7.5)
     args = ap.parse_args()
-    robot = NiryoRobot(args.host)
+    robot = connect(args.host)
     try:
         record_pose(robot, args.record) if args.record else run(robot, args)
     finally:

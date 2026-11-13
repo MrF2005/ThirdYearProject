@@ -1,0 +1,1451 @@
+#!/usr/bin/env python3
+"""
+Live computer vision GUI for the Ned2 camera, opened in your browser.
+
+Nothing extra to install: uses pyniryo, opencv-python and numpy from ~/venvs/ned2 plus the
+Python standard library. Served on http://localhost:8008 (only reachable from this Mac).
+
+Usage:
+    python3 vision_gui.py                              # robot at 10.30.18.12
+    python3 vision_gui.py --host 10.30.18.12 --workspace Test_2
+    python3 vision_gui.py --demo                       # no robot: replays ned2_test_output/raw.png
+    python3 vision_gui.py --image data/frames          # no robot: replays an image or a folder
+    python3 vision_gui.py --allow-move                 # adds 'Go to observation pose' (the arm moves)
+
+Layers used:
+    perception/vision.py   image processing for the live view (degrade, recover, markers, mask, shapes)
+    perception.Perception  'Robot detect' and 'Repeat': the robot's own detection, as used by runTrials.py
+    execution.Executor     'Go to observation pose' (only with --allow-move)
+
+The arm never moves from the GUI unless you start with --allow-move and press that button.
+
+Sharing the robot: the Ned2 serves one connection at a time.
+  Recommended: run scripts/robot_server.py first. It holds the connection; this GUI and the
+  scripts (runTrials, recalibrate, diagnose) all connect through it, and the GUI can be closed
+  or restarted without dropping the robot.
+  Without the server: this GUI holds the connection itself and shares it with the scripts.
+Either way: one controlling script at a time, the live view pauses while the arm moves, and
+the GUI's move button is disabled while a script is in control.
+Software degradation and recovery change only what this GUI's local pipeline sees. The robot's
+own detection (Robot detect, runTrials.py) still uses the robot's own camera image.
+
+Browser keys: 1-7 views, Space pause, S snapshot, R record, G grid, P pick colour. Ctrl+C here to stop.
+Outputs go to data/gui/.
+"""
+import argparse
+import csv
+import json
+import math
+import sys
+import threading
+import time
+import traceback
+import webbrowser
+from collections import deque
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import cv2
+import numpy as np
+from pyniryo import NiryoRobot, ObjectColor, ObjectShape
+
+from execution.connection import RobotBroker, broker_available, connect
+from perception import Perception
+from perception import vision as V
+
+OUT_DIR = Path("data/gui")
+VIEWS = ["camera", "processed", "markers", "workspace", "mask", "edges", "split"]
+
+DEFAULT_SETTINGS = {
+    "view": "camera", "paused": False, "undistort": False, "workspace": "Test_2",
+    # simulated degradation
+    "deg_brightness": 1.0, "deg_shadow": 0.0, "deg_shadow_angle": 30, "deg_shadow_pos": 0.5,
+    "deg_shadow_soft": 40, "deg_blur": 0, "deg_noise": 0,
+    # recovery
+    "rec_grayworld": False, "rec_retinex": False, "rec_clahe": False, "rec_clahe_clip": 2.0,
+    "rec_gamma": 1.0,
+    # colour threshold and local detection
+    "color": "RED", "hsv_min": [15, 80, 75], "hsv_max": [170, 255, 255], "invert_hue": True,
+    "morph": 5, "min_area": 150, "ignore_corners": True,
+    # edges
+    "canny_lo": 50, "canny_hi": 150,
+}
+LIMITS = {
+    "deg_brightness": (0.0, 3.0), "deg_shadow": (0.0, 1.0), "deg_shadow_angle": (0, 360),
+    "deg_shadow_pos": (0.0, 1.0), "deg_shadow_soft": (1, 300), "deg_blur": (0, 31),
+    "deg_noise": (0, 100), "rec_clahe_clip": (0.5, 10.0), "rec_gamma": (0.2, 3.0),
+    "morph": (0, 31), "min_area": (0, 20000), "canny_lo": (0, 500), "canny_hi": (0, 500),
+}
+
+
+def stamp():
+    return datetime.now().strftime("%Y%m%d_%H%M%S")
+
+
+def short(v):
+    """'ObjectShape.SQUARE' -> 'SQUARE'."""
+    return str(v).split(".")[-1] if v is not None else None
+
+
+def jsonable(o):
+    if isinstance(o, dict):
+        return {str(k): jsonable(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [jsonable(v) for v in o]
+    if isinstance(o, np.generic):
+        o = o.item()
+    if isinstance(o, float) and not math.isfinite(o):
+        return None
+    if isinstance(o, (str, int, float, bool)) or o is None:
+        return o
+    return str(o)
+
+
+def label(img, text, org, scale=0.55, color=(255, 255, 255), thick=1):
+    """Text on a dark box (an outline stroke changes glyph spacing in OpenCV 5, so avoid it)."""
+    (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)
+    x, y = int(org[0]), int(org[1])
+    x0, y0 = max(0, x - 3), max(0, y - th - 4)
+    x1, y1 = min(img.shape[1], x + tw + 3), min(img.shape[0], y + base + 2)
+    if x1 > x0 and y1 > y0:
+        img[y0:y1, x0:x1] = (img[y0:y1, x0:x1] * 0.35).astype(img.dtype)
+    cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, thick, cv2.LINE_AA)
+
+
+# ---------------------------------------------------------------------------------- sources
+
+class ImageSource:
+    """Replays an image (or a folder of images) as if it were the camera."""
+    is_robot = False
+    host = None
+
+    def __init__(self, path, fps):
+        p = Path(path)
+        files = sorted(f for f in p.iterdir() if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".bmp")) \
+            if p.is_dir() else [p]
+        self.frames = [img for img in (cv2.imread(str(f)) for f in files) if img is not None]
+        if not self.frames:
+            sys.exit(f"No readable images at {path}")
+        self.label = f"replay: {p.name} ({len(self.frames)} frame{'s' * (len(self.frames) != 1)})"
+        self.period, self.i, self.t_next = 1.0 / fps, 0, time.time()
+
+    def grab(self, app):
+        delay = self.t_next - time.time()
+        if delay > 0:
+            time.sleep(delay)
+        self.t_next = max(self.t_next + self.period, time.time())
+        self.i += 1
+        return self.frames[(self.i - 1) % len(self.frames)].copy()
+
+
+class RobotSource:
+    is_robot = True
+
+    def __init__(self, host):
+        self.host = host
+        self.label = f"robot {host}"
+
+    def grab(self, app):
+        robot = app.ensure_robot()
+        with app.lock:
+            raw = robot.get_img_compressed()
+        img = V.decode_jpeg(raw)
+        if img is None:
+            raise RuntimeError("camera frame could not be decoded")
+        return img
+
+
+# ---------------------------------------------------------------------------------- app
+
+class VisionApp:
+    def __init__(self, args, source):
+        self.args, self.source = args, source
+        self.settings = json.loads(json.dumps(DEFAULT_SETTINGS))
+        self.settings["workspace"] = args.workspace
+        self.settings_lock = threading.Lock()
+        self.lock = threading.RLock()        # the pyniryo socket takes one request at a time
+        self.stop = threading.Event()
+        self.rng = np.random.default_rng(0)
+
+        self.robot = None
+        self.next_connect = 0.0
+        self.robot_info = {"connected": False, "host": source.host}
+        self.intrinsics = None
+        self.ratio = args.ratio or 1.0
+
+        self.cond = threading.Condition()
+        self.jpeg, self.frame_id = None, 0
+        self.stats, self.view_meta, self.last = {}, {}, {}
+        self.fps, self.t_prev = 0.0, None
+        self.logs = deque(maxlen=80)
+
+        self.robot_detection = None
+        self.repeat = {"running": False, "done": 0, "total": 0, "summary": None, "file": None}
+        self.recorder = self.record_path = self.record_size = None
+        self.last_saved = None
+        self.busy = None
+        self.script = None
+
+    # ---- utilities
+    def log(self, msg):
+        line = f"{datetime.now():%H:%M:%S}  {msg}"
+        self.logs.append(line)
+        print(line, flush=True)
+
+    def set_script(self, name):
+        """Called by the broker when a script starts or stops using the shared connection."""
+        self.script = name
+        self.busy = f"Script in control: {name}" if name else None
+
+    def get_settings(self):
+        with self.settings_lock:
+            return json.loads(json.dumps(self.settings))
+
+    def update_settings(self, patch):
+        with self.settings_lock:
+            for k, v in patch.items():
+                if k not in DEFAULT_SETTINGS:
+                    continue
+                default = DEFAULT_SETTINGS[k]
+                try:
+                    if k in LIMITS:
+                        lo, hi = LIMITS[k]
+                        v = min(max(float(v), lo), hi)
+                        v = int(round(v)) if isinstance(default, int) else v
+                    elif k in ("hsv_min", "hsv_max"):
+                        v = [int(min(max(float(x), 0), 179 if i == 0 else 255)) for i, x in enumerate(v[:3])]
+                    elif isinstance(default, bool):
+                        v = bool(v)
+                    elif k == "view" and v not in VIEWS:
+                        continue
+                    elif k == "color" and v not in list(V.HSV_PRESETS) + ["CUSTOM"]:
+                        continue
+                    elif k == "workspace":
+                        v = str(v)[:30]
+                except (TypeError, ValueError, IndexError):
+                    continue
+                self.settings[k] = v
+        if "workspace" in patch and self.robot is not None:
+            threading.Thread(target=self.refresh_ratio, daemon=True).start()
+
+    # ---- robot connection
+    def ensure_robot(self):
+        if self.robot is not None:
+            return self.robot
+        if time.time() < self.next_connect:
+            raise ConnectionError("waiting to reconnect")
+        self.next_connect = time.time() + 3.0
+        host = self.source.host
+        self.log(f"Connecting to {host}:40001 ...")
+        with self.lock:
+            try:
+                robot = connect(host)   # through robot_server.py if it is running
+            except Exception as e:
+                self.robot_info.update(connected=False, error=str(e))
+                self.log(f"Could not connect: {e}. Retrying every 3 s (check: nc -vz {host} 40001)")
+                raise ConnectionError(str(e))
+            self.robot = robot
+            info = {"connected": True, "host": host, "error": ""}
+            try:
+                info["workspaces"] = robot.get_workspace_list()
+            except Exception as e:
+                self.log(f"Could not list workspaces: {e}")
+            try:
+                info["camera_params"] = list(robot.get_image_parameters())
+            except Exception as e:
+                self.log(f"Could not read camera parameters: {e}")
+            try:
+                mtx, dist = robot.get_camera_intrinsics()
+                self.intrinsics = (np.array(mtx, np.float64), np.array(dist, np.float64))
+                info["intrinsics"] = {"fx": mtx[0][0], "fy": mtx[1][1], "cx": mtx[0][2], "cy": mtx[1][2]}
+            except Exception as e:
+                self.log(f"Could not read camera intrinsics: {e}")
+        self.robot_info.update(info)
+        self.log(f"Connected. Workspaces on robot: {info.get('workspaces')}")
+        self.refresh_ratio()
+        self.poll_status()
+        return robot
+
+    def drop_robot(self, reason):
+        if self.robot is not None:
+            self.log(f"Robot connection lost: {reason}")
+            try:
+                with self.lock:
+                    self.robot.close_connection()
+            except Exception:
+                pass
+        self.robot = None
+        self.robot_info.update(connected=False, error=str(reason))
+
+    def refresh_ratio(self):
+        if self.robot is None:
+            return
+        ws = self.get_settings()["workspace"]
+        try:
+            with self.lock:
+                spaces = self.robot.get_workspace_list() or []
+                self.robot_info["workspaces"] = spaces
+                if ws not in spaces:
+                    self.robot_info["ratio"] = None
+                    self.log(f"Workspace '{ws}' is not on the robot")
+                    return
+                robot_ratio = float(self.robot.get_workspace_ratio(ws))
+            self.robot_info["ratio"] = robot_ratio
+            if not self.args.ratio:
+                self.ratio = robot_ratio
+            self.log(f"Workspace {ws}: ratio {robot_ratio:.3f}")
+        except Exception as e:
+            self.log(f"Could not read workspace ratio: {e}")
+
+    def poll_status(self):
+        robot = self.robot
+        if robot is None:
+            return
+        try:
+            with self.lock:
+                hw = robot.get_hardware_status()
+                learning = robot.get_learning_mode()
+                tool = robot.get_current_tool_id()
+            self.robot_info.update(calibration_needed=bool(hw.calibration_needed),
+                                   rpi_temperature=hw.rpi_temperature, hw_error=hw.error_message or "",
+                                   motor_errors=any(hw.hardware_errors or []),
+                                   learning_mode=bool(learning), tool=short(tool), status_time=time.time())
+        except Exception as e:
+            self.log(f"Status poll failed: {e}")
+
+    def status_loop(self):
+        while not self.stop.wait(3.0):
+            self.poll_clients()
+            if self.robot is not None and not self.repeat["running"] and not self.busy:
+                self.poll_status()
+
+    def poll_clients(self):
+        """Through robot_server.py: show which script (if any) is in control."""
+        robot = self.robot
+        if robot is None or not hasattr(robot, "broker_clients"):
+            return
+        try:
+            with self.lock:
+                others = [c for c in robot.broker_clients() if c != "vision_gui.py"]
+        except Exception:
+            return
+        if others:
+            self.busy = f"Script in control: {others[0]}"
+        elif self.busy and self.busy.startswith("Script in control"):
+            self.busy = None
+
+    # ---- frame loop
+    def grab_loop(self):
+        raw, grab_ms = None, 0.0
+        while not self.stop.is_set():
+            s = self.get_settings()
+            if s["paused"] and raw is not None:
+                time.sleep(0.08)        # frozen frame: keep re-processing so sliders still apply
+            else:
+                try:
+                    t0 = time.time()
+                    raw = self.source.grab(self)
+                    t1 = time.time()
+                    grab_ms = (t1 - t0) * 1000
+                    if self.t_prev is not None:
+                        inst = 1.0 / max(t1 - self.t_prev, 1e-3)
+                        self.fps = inst if not self.fps else 0.85 * self.fps + 0.15 * inst
+                    self.t_prev = t1
+                except ConnectionError:
+                    time.sleep(0.5)
+                    continue
+                except Exception as e:
+                    if self.source.is_robot:
+                        self.drop_robot(e)
+                    else:
+                        self.log(f"Frame error: {e}")
+                    time.sleep(1.0)
+                    continue
+            if raw is None:
+                continue
+            try:
+                self.process(raw, s, grab_ms)
+            except Exception as e:
+                self.log(f"Processing error: {e}")
+                traceback.print_exc()
+                time.sleep(0.3)
+
+    def process(self, raw, s, grab_ms):
+        t0 = time.time()
+        cam = cv2.undistort(raw, *self.intrinsics) if s["undistort"] and self.intrinsics else raw
+        img = V.recover(V.degrade(cam, s, self.rng), s)
+        ordered, cands = V.find_workspace(img, self.ratio)
+        crop = V.warp_workspace(img, ordered, self.ratio)
+        crop_mask, dets = V.detect_local(crop, s) if crop is not None else (None, [])
+        view = self.render(s, cam, img, ordered, cands, crop, crop_mask, dets)
+        ok, buf = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 85])
+
+        stats = V.image_stats(img)
+        stats.update({
+            "width": raw.shape[1], "height": raw.shape[0], "view_w": view.shape[1], "view_h": view.shape[0],
+            "fps": self.fps, "grab_ms": grab_ms, "proc_ms": (time.time() - t0) * 1000,
+            "brightness_raw": float(cv2.cvtColor(cam, cv2.COLOR_BGR2GRAY).mean()),
+            "markers_found": len(cands), "workspace_ok": crop is not None,
+            "detections": [{k: v for k, v in d.items() if k not in ("contour", "centre_px")} for d in dets],
+        })
+        if self.recorder is not None:
+            try:
+                size = (view.shape[1], view.shape[0])
+                self.recorder.write(view if size == self.record_size else cv2.resize(view, self.record_size))
+            except Exception as e:
+                self.log(f"Recording error: {e}")
+        with self.cond:
+            self.last = {"raw": raw, "processed": img, "view": view, "crop": crop, "mask": crop_mask,
+                         "settings": s}
+            self.stats = stats
+            if ok:
+                self.jpeg = buf.tobytes()
+            self.frame_id += 1
+            self.cond.notify_all()
+
+    # ---- views
+    def render(self, s, cam, img, ordered, cands, crop, crop_mask, dets):
+        v, (h, w) = s["view"], img.shape[:2]
+        meta = {"view": v}
+        if v == "camera":
+            out = cam.copy()
+        elif v == "processed":
+            out = img.copy()
+        elif v == "split":
+            left, right = cam.copy(), img.copy()
+            label(left, "camera", (10, 24))
+            label(right, "processed (local pipeline input)", (10, 24))
+            out = cv2.hconcat([left, right])
+        elif v == "markers":
+            out = img.copy()
+            for m in cands:
+                cv2.circle(out, m.get_center(), m.get_radius(), (0, 0, 255), 2)
+            if ordered:
+                cv2.polylines(out, [np.array([m.get_center() for m in ordered], np.int32)], True,
+                              (0, 220, 255), 1, cv2.LINE_AA)
+                for i, m in enumerate(ordered):
+                    cx, cy = m.get_center()
+                    cv2.circle(out, (cx, cy), m.get_radius(), (0, 200, 0), 2)
+                    label(out, str(i + 1), (cx + 6, cy - 14), 0.8, (0, 230, 0), 2)
+            label(out, f"{len(cands)} marker candidates - workspace {'OK' if ordered else 'NOT found'}",
+                  (10, h - 12), 0.55, (0, 230, 0) if ordered else (60, 80, 255))
+        elif v == "workspace":
+            out = self.render_workspace(s, crop, crop_mask, dets, meta)
+        elif v == "mask":
+            mask = V.hsv_mask(img, s["hsv_min"], s["hsv_max"], s["invert_hue"], s["morph"])
+            out = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+            if ordered:
+                cv2.polylines(out, [np.array([m.get_center() for m in ordered], np.int32)], True,
+                              (0, 200, 255), 2, cv2.LINE_AA)
+            label(out, f"{s['color']} mask: {100 * float((mask > 0).mean()):.1f}% of frame "
+                       f"(yellow outline = workspace)", (10, 24), 0.55, (0, 220, 255))
+        elif v == "edges":
+            e = cv2.Canny(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), int(s["canny_lo"]), int(s["canny_hi"]))
+            out = cv2.cvtColor(e, cv2.COLOR_GRAY2BGR)
+        else:
+            out = img.copy()
+        self.view_meta = meta
+        return out
+
+    def render_workspace(self, s, crop, crop_mask, dets, meta):
+        H = 480
+        if crop is None:
+            out = np.full((H, 960, 3), 24, np.uint8)
+            label(out, "Workspace not found: all 4 markers must be visible (see Markers view)",
+                  (20, H // 2), 0.6, (180, 180, 180))
+            return out
+        ch, cw = crop.shape[:2]
+        k = H / ch
+        W = int(round(cw * k))
+        big = cv2.resize(crop, (W, H), interpolation=cv2.INTER_LINEAR)
+        for q in (0.25, 0.5, 0.75):
+            cv2.line(big, (int(W * q), 0), (int(W * q), H), (90, 90, 90), 1)
+            cv2.line(big, (0, int(H * q)), (W, int(H * q)), (90, 90, 90), 1)
+        for d in dets:
+            cv2.drawContours(big, [(d["contour"] * k).astype(np.int32)], -1, (255, 160, 0), 2)
+            p = (int(d["centre_px"][0] * k), int(d["centre_px"][1] * k))
+            cv2.drawMarker(big, p, (255, 0, 255), cv2.MARKER_CROSS, 16, 2)
+            a = math.radians(d["angle_deg"])
+            cv2.arrowedLine(big, p, (int(p[0] + 30 * math.cos(a)), int(p[1] + 30 * math.sin(a))), (0, 0, 255), 2)
+            label(big, f"#{d['id']} {d['shape']}", (p[0] + 10, p[1] - 10), 0.5, (255, 220, 120))
+        rd = self.robot_detection
+        if rd and rd.get("found") and rd.get("rel") and time.time() - rd["time"] < 20:
+            p = (int(rd["rel"][0] * W), int(rd["rel"][1] * H))
+            cv2.drawMarker(big, p, (0, 255, 0), cv2.MARKER_TILTED_CROSS, 24, 2)
+            label(big, f"robot: {rd['color']} {rd['shape']}", (p[0] + 12, p[1] + 22), 0.5, (120, 255, 120))
+        label(big, f"workspace crop {cw}x{ch}, ratio {self.ratio:.3f}", (8, H - 10), 0.45, (220, 220, 220))
+        m = cv2.cvtColor(cv2.resize(crop_mask, (W, H), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
+        label(m, f"{s['color']} mask (what local detection sees)", (8, 22), 0.5, (0, 220, 255))
+        meta.update(crop_w=W, crop_h=H)
+        return cv2.hconcat([big, np.full((H, 4, 3), 40, np.uint8), m])
+
+    # ---- actions (called from the browser)
+    def require_robot(self):
+        if not self.source.is_robot:
+            raise RuntimeError("Replay mode: there is no robot")
+        if self.robot is None:
+            raise RuntimeError("Robot not connected")
+        return self.robot
+
+    def robot_detect_once(self, shape, color, height_offset):
+        """The robot's own detection via the perception layer (read-only, nothing moves)."""
+        robot = self.require_robot()
+        ws = self.get_settings()["workspace"]
+        with self.lock:
+            det = Perception(robot, ws, shape.lower(), (color.lower(),), float(height_offset)).detect()
+            rel = None
+            if det.found:   # workspace-relative position too, so it can be drawn on the crop
+                f2, rel_pose, _, _ = robot.detect_object(ws, ObjectShape[shape.upper()], ObjectColor[color.upper()])
+                rel = [float(x) for x in rel_pose] if f2 else None
+        res = {"time": time.time(), "found": det.found, "filter": f"{shape}/{color}".upper(),
+               "detect_s": det.detect_s, "workspace": ws, "height_offset": float(height_offset)}
+        if det.found:
+            res.update(shape=short(det.shape), color=short(det.color), x_mm=det.x * 1000, y_mm=det.y * 1000,
+                       z_mm=det.z * 1000, yaw_deg=math.degrees(det.yaw), rel=rel)
+        return res
+
+    def act_robot_detect(self, p):
+        r = self.robot_detect_once(p.get("shape", "ANY"), p.get("color", "RED"), p.get("height_offset", 0.0))
+        self.robot_detection = r
+        self.log(f"Robot detect {r['filter']}: " + (
+            f"{r['color']} {r['shape']} at ({r['x_mm']:.1f}, {r['y_mm']:.1f}, {r['z_mm']:.1f}) mm"
+            if r["found"] else "nothing found"))
+        return r
+
+    def act_repeat(self, p):
+        self.require_robot()
+        if self.repeat["running"]:
+            raise RuntimeError("A repeat run is already in progress")
+        n = min(max(int(p.get("n", 20)), 1), 200)
+        shape, color, ho = p.get("shape", "ANY"), p.get("color", "RED"), float(p.get("height_offset", 0.0))
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        path = OUT_DIR / f"repeatability_{stamp()}.csv"
+        self.repeat = {"running": True, "done": 0, "total": n, "summary": None, "file": str(path)}
+        fields = ["i", "timestamp", "workspace", "ratio", "filter", "height_offset", "found", "shape", "color",
+                  "x_mm", "y_mm", "z_mm", "yaw_deg", "x_rel", "y_rel", "detect_s", "brightness", "green_cast"]
+
+        def run():
+            rows = []
+            try:
+                with path.open("w", newline="") as f:
+                    wr = csv.DictWriter(f, fieldnames=fields)
+                    wr.writeheader()
+                    for i in range(1, n + 1):
+                        if self.stop.is_set() or self.repeat.get("cancel"):
+                            break
+                        r = self.robot_detect_once(shape, color, ho)
+                        self.robot_detection = r
+                        row = {"i": i, "timestamp": datetime.now().isoformat(timespec="seconds"),
+                               "workspace": r["workspace"], "ratio": round(self.ratio, 4), "filter": r["filter"],
+                               "height_offset": ho, "found": int(r["found"]), "detect_s": r["detect_s"],
+                               "brightness": round(self.stats.get("brightness_raw", 0), 1),
+                               "green_cast": round(self.stats.get("green_cast", 0), 3)}
+                        if r["found"]:
+                            row.update({k: round(r[k], 2) for k in ("x_mm", "y_mm", "z_mm", "yaw_deg")},
+                                       shape=r["shape"], color=r["color"])
+                            if r.get("rel"):
+                                row.update(x_rel=round(r["rel"][0], 4), y_rel=round(r["rel"][1], 4))
+                        wr.writerow(row)
+                        f.flush()
+                        rows.append(row)
+                        self.repeat["done"] = i
+                        time.sleep(0.25)
+                self.repeat["summary"] = summarise(rows)
+                self.log(f"Repeat done: found {self.repeat['summary']['found']}/{len(rows)}. Saved {path}")
+            except Exception as e:
+                self.repeat["summary"] = summarise(rows)
+                self.log(f"Repeat stopped: {e}")
+            finally:
+                self.repeat["running"] = False
+
+        threading.Thread(target=run, daemon=True).start()
+        return {"started": True, "file": str(path)}
+
+    def act_cancel_repeat(self, p):
+        self.repeat["cancel"] = True
+        return {"ok": True}
+
+    def act_snapshot(self, p):
+        with self.cond:
+            last, stats = dict(self.last), dict(self.stats)
+        if not last:
+            raise RuntimeError("No frame yet")
+        d = OUT_DIR / f"snap_{stamp()}"
+        d.mkdir(parents=True, exist_ok=True)
+        for key in ("raw", "processed", "view", "crop", "mask"):
+            if last.get(key) is not None:
+                cv2.imwrite(str(d / f"{key}.png"), last[key])
+        stats.pop("hist", None)
+        info = {"time": datetime.now().isoformat(timespec="seconds"), "source": self.source.label,
+                "workspace_ratio": self.ratio, "settings": last["settings"], "stats": stats,
+                "robot": self.robot_info, "last_robot_detection": self.robot_detection}
+        (d / "info.json").write_text(json.dumps(jsonable(info), indent=2))
+        self.last_saved = str(d)
+        self.log(f"Snapshot saved to {d}")
+        return {"saved": str(d)}
+
+    def act_record(self, p):
+        if self.recorder is not None:
+            self.recorder.release()
+            self.recorder = None
+            self.last_saved = str(self.record_path)
+            self.log(f"Recording saved to {self.record_path}")
+            return {"recording": False}
+        with self.cond:
+            view = self.last.get("view")
+        if view is None:
+            raise RuntimeError("No frame yet")
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        self.record_path = OUT_DIR / f"rec_{stamp()}.mp4"
+        self.record_size = (view.shape[1], view.shape[0])
+        fps = float(min(max(round(self.fps) or 10, 2), 30))
+        rec = cv2.VideoWriter(str(self.record_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, self.record_size)
+        if not rec.isOpened():
+            raise RuntimeError("Could not open the video writer")
+        self.recorder = rec
+        self.log(f"Recording the current view to {self.record_path} at {fps:.0f} fps")
+        return {"recording": True}
+
+    def act_camera(self, p):
+        robot = self.require_robot()
+        with self.lock:
+            for key, fn in (("brightness", robot.set_brightness), ("contrast", robot.set_contrast),
+                            ("saturation", robot.set_saturation)):
+                if key in p:
+                    fn(float(p[key]))
+            params = list(robot.get_image_parameters())
+        self.robot_info["camera_params"] = params
+        self.log(f"Robot camera stream (brightness, contrast, saturation) set to {params}")
+        return {"camera_params": params}
+
+    def act_move_observation(self, p):
+        if not self.args.allow_move:
+            raise RuntimeError("Start with --allow-move to enable arm motion")
+        robot = self.require_robot()
+        if self.busy:
+            raise RuntimeError(f"Busy: {self.busy}")
+        from execution import Executor   # execution layer owns all motion
+        with self.lock:
+            if robot.need_calibration():
+                raise RuntimeError("Robot needs calibration first (recalibrate.py or diagnose.py --calibrate)")
+            if robot.get_learning_mode():
+                robot.set_learning_mode(False)
+                time.sleep(0.5)
+            try:
+                robot.clear_collision_detected()
+            except Exception:
+                pass
+            try:
+                executor = Executor(robot, speed=40)
+            except SystemExit as e:
+                raise RuntimeError(str(e))
+        self.busy = "Moving to observation pose"
+
+        def run():
+            try:
+                self.log("Moving to observation pose (the stream pauses while the arm moves)")
+                with self.lock:
+                    executor.go_to_observation()
+                self.log("At observation pose")
+            except Exception as e:
+                self.log(f"Move failed: {e}")
+            finally:
+                self.busy = None
+
+        threading.Thread(target=run, daemon=True).start()
+        return {"moving": True}
+
+    def act_reconnect(self, p):
+        if not self.source.is_robot:
+            raise RuntimeError("Replay mode: there is no robot")
+        self.drop_robot("reconnect requested")
+        self.next_connect = 0.0
+        return {"ok": True}
+
+    def act_reset(self, p):
+        prefix = {"degradation": "deg_", "recovery": "rec_"}.get(p.get("group"), "\0")
+        self.update_settings({k: v for k, v in DEFAULT_SETTINGS.items() if k.startswith(prefix)})
+        return {"ok": True}
+
+    def state(self):
+        return jsonable({
+            "source": self.source.label, "is_robot": self.source.is_robot, "allow_move": self.args.allow_move,
+            "settings": self.get_settings(), "stats": self.stats, "view_meta": self.view_meta,
+            "robot": self.robot_info, "ratio": self.ratio, "robot_detection": self.robot_detection,
+            "repeat": self.repeat, "recording": str(self.record_path) if self.recorder else None,
+            "last_saved": self.last_saved, "busy": self.busy, "log": list(self.logs)[-40:],
+            "presets": V.HSV_PRESETS, "has_intrinsics": self.intrinsics is not None,
+        })
+
+
+def summarise(rows):
+    found = [r for r in rows if r.get("found")]
+    out = {"n": len(rows), "found": len(found), "shapes": {}, "colors": {}}
+    for r in found:
+        out["shapes"][r["shape"]] = out["shapes"].get(r["shape"], 0) + 1
+        out["colors"][r["color"]] = out["colors"].get(r["color"], 0) + 1
+    if found:
+        for ax in ("x", "y"):
+            a = np.array([r[f"{ax}_mm"] for r in found], float)
+            out[f"{ax}_mean"], out[f"{ax}_range"] = a.mean(), a.max() - a.min()
+            out[f"{ax}_std"] = a.std(ddof=1) if len(a) > 1 else 0.0
+    return out
+
+
+# ---------------------------------------------------------------------------------- http
+
+def make_handler(app):
+    actions = {name[4:]: getattr(app, name) for name in dir(app) if name.startswith("act_")}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def reply(self, code, body, ctype="application/json", headers=None):
+            if isinstance(body, (dict, list)):
+                body = json.dumps(jsonable(body)).encode()
+            elif isinstance(body, str):
+                body = body.encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            if u.path == "/":
+                return self.reply(200, HTML_PAGE, "text/html; charset=utf-8")
+            if u.path == "/frame.jpg":
+                try:
+                    since = int(parse_qs(u.query).get("since", ["0"])[0])
+                except ValueError:
+                    since = 0
+                with app.cond:
+                    if app.frame_id <= since:
+                        app.cond.wait(timeout=1.0)
+                    jpeg, fid = app.jpeg, app.frame_id
+                if jpeg is None or fid <= since:
+                    return self.reply(204, b"", "text/plain", {"X-Frame-Id": str(fid)})
+                return self.reply(200, jpeg, "image/jpeg", {"X-Frame-Id": str(fid)})
+            if u.path == "/state":
+                return self.reply(200, app.state())
+            if u.path == "/favicon.ico":
+                return self.reply(204, b"", "image/x-icon")
+            self.reply(404, {"error": "not found"})
+
+        def do_POST(self):
+            u = urlparse(self.path)
+            try:
+                payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            except Exception:
+                return self.reply(400, {"error": "bad JSON"})
+            try:
+                if u.path == "/settings":
+                    app.update_settings(payload)
+                    return self.reply(200, {"settings": app.get_settings()})
+                if u.path == "/action":
+                    fn = actions.get(payload.get("action"))
+                    if fn is None:
+                        return self.reply(400, {"error": "unknown action"})
+                    return self.reply(200, fn(payload))
+            except Exception as e:
+                app.log(f"{payload.get('action', u.path)} failed: {e}")
+                return self.reply(400, {"error": str(e)})
+            self.reply(404, {"error": "not found"})
+
+    return Handler
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Ned2 live vision GUI (opens in the browser)")
+    src = ap.add_mutually_exclusive_group()
+    src.add_argument("--host", default="10.30.18.12")
+    src.add_argument("--image", help="replay an image file or a folder of images instead of the robot")
+    src.add_argument("--demo", action="store_true", help="replay ned2_test_output/raw.png")
+    ap.add_argument("--workspace", default="Test_2")
+    ap.add_argument("--ratio", type=float, help="override the workspace ratio (default: read from the robot)")
+    ap.add_argument("--port", type=int, default=8008)
+    ap.add_argument("--fps", type=float, default=10.0, help="replay speed")
+    ap.add_argument("--allow-move", action="store_true", help="enable 'Go to observation pose' (arm moves)")
+    ap.add_argument("--no-browser", action="store_true")
+    args = ap.parse_args()
+
+    if args.demo:
+        args.image = "ned2_test_output/raw.png"
+    source = ImageSource(args.image, args.fps) if args.image else RobotSource(args.host)
+    app = VisionApp(args, source)
+    app.log(f"Source: {source.label}")
+    grab_thread = threading.Thread(target=app.grab_loop, daemon=True)
+    grab_thread.start()
+    threading.Thread(target=app.status_loop, daemon=True).start()
+    broker = None
+    if source.is_robot and broker_available():
+        app.log("robot_server.py is running: connecting through it")
+    elif source.is_robot:
+        broker = RobotBroker(app.ensure_robot, app.lock, args.host, log=app.log, on_client=app.set_script)
+        try:
+            broker.start()
+        except OSError as e:
+            app.log(f"Could not share the robot connection with scripts: {e}")
+            broker = None
+
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(app))
+    server.daemon_threads = True
+    url = f"http://localhost:{args.port}"
+    app.log(f"GUI at {url}  (Ctrl+C to stop)")
+    if not args.no_browser:
+        threading.Timer(0.8, webbrowser.open, [url]).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping...")
+    finally:
+        app.stop.set()
+        grab_thread.join(timeout=3)   # let the frame thread leave OpenCV before exit, or the process aborts
+        if broker is not None:
+            broker.stop()
+        if app.recorder is not None:
+            app.recorder.release()
+            print(f"Recording saved to {app.record_path}")
+        server.server_close()
+        if app.robot is not None:
+            try:
+                with app.lock:
+                    app.robot.close_connection()
+            except Exception:
+                pass
+
+
+HTML_PAGE = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ned2 Vision</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{
+  --bg:#0d0f13; --panel:#151820; --panel2:#1b1f29; --line:#262b37; --text:#d9dee7; --mute:#8590a2;
+  --acc:#4ea1ff; --ok:#38c98a; --warn:#f0a63a; --bad:#f0565c; --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  display:grid;grid-template-rows:44px 1fr 30px;overflow:hidden}
+button,select,input{font:inherit;color:inherit}
+header{display:flex;align-items:center;gap:12px;padding:0 14px;background:var(--panel);border-bottom:1px solid var(--line)}
+header h1{font-size:14px;font-weight:600;margin:0;letter-spacing:.2px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);font-size:12px;color:var(--mute);white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mute)}
+.dot.ok{background:var(--ok)} .dot.bad{background:var(--bad)} .dot.warn{background:var(--warn)}
+.spacer{flex:1}
+.btn{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:5px 10px;cursor:pointer}
+.btn:hover{border-color:#3a4252} .btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:#1f3a5c;border-color:#2d5689} .btn.on{background:#5a2328;border-color:#8a343b}
+.btn.small{padding:3px 8px;font-size:12px}
+main{display:grid;grid-template-columns:1fr 370px;min-height:0}
+#viewer{display:flex;flex-direction:column;min-width:0;min-height:0}
+#tabs{display:flex;gap:4px;padding:7px 10px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap;align-items:center}
+.tab{padding:4px 10px;border-radius:6px;border:1px solid transparent;background:none;cursor:pointer;color:var(--mute)}
+.tab:hover{color:var(--text)} .tab.active{background:var(--panel2);border-color:var(--line);color:var(--text)}
+.tab kbd{font:10px var(--mono);color:var(--mute);margin-left:5px}
+#stage{flex:1;position:relative;min-height:0;display:flex;align-items:center;justify-content:center;
+  background:#08090c;background-image:linear-gradient(45deg,#0c0e12 25%,transparent 25%,transparent 75%,#0c0e12 75%),linear-gradient(45deg,#0c0e12 25%,transparent 25%,transparent 75%,#0c0e12 75%);
+  background-size:24px 24px;background-position:0 0,12px 12px;overflow:hidden}
+#wrap{position:relative;box-shadow:0 0 0 1px var(--line)}
+#img,#ovl{display:block}
+#ovl{position:absolute;left:0;top:0;cursor:crosshair}
+#ovl.pick{cursor:copy}
+#banner{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:#2a2110;border:1px solid #6b5220;color:#f3c875;
+  padding:5px 12px;border-radius:6px;font-size:12px;display:none;z-index:5}
+#nosignal{position:absolute;color:var(--mute);text-align:center}
+aside{overflow-y:auto;background:var(--panel);border-left:1px solid var(--line)}
+details{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;padding:9px 14px;font-weight:600;font-size:12px;letter-spacing:.4px;text-transform:uppercase;color:#b5bdcb;list-style:none;display:flex;align-items:center;gap:8px}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"\25B8";color:var(--mute);font-size:10px;transition:transform .15s}
+details[open] summary::before{transform:rotate(90deg)}
+summary .badge{margin-left:auto;text-transform:none;font-weight:500;letter-spacing:0}
+.body{padding:2px 14px 12px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:12px}
+.kv span:nth-child(odd){color:var(--mute)} .kv span:nth-child(even){text-align:right;font-family:var(--mono)}
+.ctl{margin:7px 0}
+.ctl label{display:flex;justify-content:space-between;font-size:12px;color:var(--mute);margin-bottom:2px}
+.ctl label b{color:var(--text);font-weight:500;font-family:var(--mono)}
+input[type=range]{width:100%;accent-color:var(--acc);margin:0}
+.check{display:flex;align-items:center;gap:7px;margin:6px 0;font-size:12.5px;cursor:pointer}
+.check input{accent-color:var(--acc)}
+.row{display:flex;gap:6px;align-items:center;margin:6px 0;flex-wrap:wrap}
+.row select,.row input[type=number]{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:4px 6px}
+.row input[type=number]{width:78px}
+.note{font-size:11.5px;color:var(--mute);margin:6px 0}
+.note.warn{color:#e5b25a}
+table{width:100%;border-collapse:collapse;font-size:12px;font-family:var(--mono)}
+th{color:var(--mute);font-weight:500;text-align:right;padding:3px 4px;border-bottom:1px solid var(--line);font-family:inherit}
+td{text-align:right;padding:3px 4px;border-bottom:1px solid #1e222c}
+th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
+.hsvgrid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+#hist{width:100%;height:96px;display:block;background:var(--panel2);border-radius:6px}
+.bars{display:grid;grid-template-columns:14px 1fr 34px;gap:4px 8px;align-items:center;font-size:12px;margin-top:8px}
+.bar{height:7px;border-radius:4px;background:var(--panel2);overflow:hidden}
+.bar i{display:block;height:100%}
+.result{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;margin-top:8px}
+.result .big{font-size:14px;font-weight:600}
+#log{font:11px/1.5 var(--mono);color:#aab3c2;max-height:180px;overflow-y:auto;white-space:pre-wrap;background:var(--panel2);border-radius:6px;padding:6px 8px}
+.swatch{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid #444;vertical-align:-2px}
+footer{display:flex;align-items:center;gap:18px;padding:0 14px;background:var(--panel);border-top:1px solid var(--line);font:11.5px var(--mono);color:var(--mute);white-space:nowrap;overflow:hidden}
+footer b{color:var(--text);font-weight:500}
+.progress{height:5px;background:var(--panel2);border-radius:3px;overflow:hidden;margin-top:6px}
+.progress i{display:block;height:100%;background:var(--acc);width:0}
+</style>
+</head>
+<body>
+<header>
+  <h1>Ned2 Vision</h1>
+  <span class="pill"><span class="dot" id="connDot"></span><span id="srcLabel">-</span></span>
+  <span class="pill" id="wsPill">workspace -</span>
+  <span class="pill" id="fpsPill">- fps</span>
+  <span class="spacer"></span>
+  <span class="pill" id="recPill" style="display:none"><span class="dot bad"></span>REC</span>
+  <button class="btn" id="pauseBtn" title="Freeze the frame. Sliders still apply (Space)">Pause</button>
+  <button class="btn" id="snapBtn" title="Save raw, processed, view, crop and mask PNGs plus settings (S)">Snapshot</button>
+  <button class="btn" id="recBtn" title="Record the current view to MP4 (R)">Record</button>
+</header>
+
+<main>
+  <section id="viewer">
+    <div id="tabs">
+      <button class="tab" data-view="camera">Camera<kbd>1</kbd></button>
+      <button class="tab" data-view="processed">Processed<kbd>2</kbd></button>
+      <button class="tab" data-view="markers">Markers<kbd>3</kbd></button>
+      <button class="tab" data-view="workspace">Workspace<kbd>4</kbd></button>
+      <button class="tab" data-view="mask">Mask<kbd>5</kbd></button>
+      <button class="tab" data-view="edges">Edges<kbd>6</kbd></button>
+      <button class="tab" data-view="split">Split<kbd>7</kbd></button>
+      <span class="spacer"></span>
+      <label class="check" style="margin:0 6px"><input type="checkbox" id="gridChk">Grid <kbd style="font:10px var(--mono);color:var(--mute)">G</kbd></label>
+      <button class="btn small" id="pickBtn" title="Click a pixel to set a custom HSV range around its colour (P)">Pick colour</button>
+    </div>
+    <div id="stage">
+      <div id="banner"></div>
+      <div id="nosignal">Waiting for frames...</div>
+      <div id="wrap" style="display:none"><canvas id="img"></canvas><canvas id="ovl"></canvas></div>
+    </div>
+  </section>
+
+  <aside>
+    <details open id="robotPanel">
+      <summary>Robot <span class="badge pill" id="robotBadge">-</span></summary>
+      <div class="body">
+        <div class="kv" id="robotKv"></div>
+        <div class="row" style="margin-top:8px">
+          <select id="wsSelect" title="Vision workspace"></select>
+          <button class="btn small" id="reconnectBtn">Reconnect</button>
+          <button class="btn small" id="moveBtn" style="display:none" title="Moves the arm (execution layer, 40% speed)">Go to observation pose</button>
+        </div>
+        <div class="note">Robot detect and Repeat use the robot's own vision through <code>perception.Perception</code>, the same call <code>runTrials.py</code> makes. Read-only: the arm does not move.</div>
+        <div class="row">
+          <select id="rdShape"><option>ANY</option><option>SQUARE</option><option>CIRCLE</option></select>
+          <select id="rdColor"><option>RED</option><option>BLUE</option><option>GREEN</option><option>ANY</option></select>
+          <input type="number" id="rdHo" step="0.001" value="0.000" title="height offset (m)">
+        </div>
+        <div class="row">
+          <button class="btn primary" id="rdBtn">Robot detect</button>
+          <button class="btn" id="repBtn" title="Run robot detection N times on a static scene and log the spread to CSV">Repeat</button>
+          <input type="number" id="repN" value="20" min="1" max="200" title="number of repeats" style="width:58px">
+        </div>
+        <div id="rdResult"></div>
+        <div id="repResult"></div>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Image stats <span class="badge pill" id="markBadge">markers -</span></summary>
+      <div class="body">
+        <canvas id="hist" width="680" height="192"></canvas>
+        <div class="bars" id="bars"></div>
+        <div class="kv" style="margin-top:8px" id="statKv"></div>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Colour threshold</summary>
+      <div class="body">
+        <div class="row">
+          <select id="colorSel"><option>RED</option><option>GREEN</option><option>BLUE</option><option>ANY</option><option>CUSTOM</option></select>
+          <label class="check" style="margin:0"><input type="checkbox" data-k="invert_hue">Invert hue (red wraps)</label>
+        </div>
+        <div class="hsvgrid">
+          <div class="ctl"><label>H min <b></b></label><input type="range" min="0" max="179" data-k="hsv_min" data-i="0"></div>
+          <div class="ctl"><label>H max <b></b></label><input type="range" min="0" max="179" data-k="hsv_max" data-i="0"></div>
+          <div class="ctl"><label>S min <b></b></label><input type="range" min="0" max="255" data-k="hsv_min" data-i="1"></div>
+          <div class="ctl"><label>S max <b></b></label><input type="range" min="0" max="255" data-k="hsv_max" data-i="1"></div>
+          <div class="ctl"><label>V min <b></b></label><input type="range" min="0" max="255" data-k="hsv_min" data-i="2"></div>
+          <div class="ctl"><label>V max <b></b></label><input type="range" min="0" max="255" data-k="hsv_max" data-i="2"></div>
+        </div>
+        <div class="hsvgrid">
+          <div class="ctl"><label>Morph kernel <b></b></label><input type="range" min="0" max="21" step="1" data-k="morph"></div>
+          <div class="ctl"><label>Min area (crop px) <b></b></label><input type="range" min="0" max="3000" step="10" data-k="min_area"></div>
+        </div>
+        <label class="check"><input type="checkbox" data-k="ignore_corners">Ignore blobs in the marker corners</label>
+        <div class="note">Presets are pyniryo's <code>ColorHSV</code> values (OpenCV scale: H 0-179, S and V 0-255).</div>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Local detections <span class="badge pill" id="detBadge">0</span></summary>
+      <div class="body">
+        <table><thead><tr><th>#</th><th>shape</th><th>x_rel</th><th>y_rel</th><th>area</th><th>angle</th></tr></thead><tbody id="detBody"></tbody></table>
+        <div class="note">On the workspace crop, using the threshold above. An approximation of the Niryo pipeline, not the robot's exact code. Positions are 0-1 across the crop, like <code>detect_object()</code>.</div>
+      </div>
+    </details>
+
+    <details>
+      <summary>Simulated degradation <span class="badge pill" id="degBadge">off</span></summary>
+      <div class="body">
+        <div class="ctl"><label>Brightness <b></b></label><input type="range" min="0.1" max="2" step="0.05" data-k="deg_brightness"></div>
+        <div class="ctl"><label>Shadow strength <b></b></label><input type="range" min="0" max="0.95" step="0.05" data-k="deg_shadow"></div>
+        <div class="hsvgrid">
+          <div class="ctl"><label>Shadow angle <b></b></label><input type="range" min="0" max="360" step="5" data-k="deg_shadow_angle"></div>
+          <div class="ctl"><label>Shadow edge pos <b></b></label><input type="range" min="0" max="1" step="0.02" data-k="deg_shadow_pos"></div>
+        </div>
+        <div class="ctl"><label>Penumbra softness (px) <b></b></label><input type="range" min="1" max="200" step="1" data-k="deg_shadow_soft"></div>
+        <div class="hsvgrid">
+          <div class="ctl"><label>Blur <b></b></label><input type="range" min="0" max="15" step="1" data-k="deg_blur"></div>
+          <div class="ctl"><label>Noise sigma <b></b></label><input type="range" min="0" max="50" step="1" data-k="deg_noise"></div>
+        </div>
+        <div class="row"><button class="btn small" data-reset="degradation">Reset degradation</button></div>
+        <div class="note warn">Software only: affects this GUI's local pipeline, not the robot's own detection.</div>
+      </div>
+    </details>
+
+    <details>
+      <summary>Recovery <span class="badge pill" id="recBadge">off</span></summary>
+      <div class="body">
+        <label class="check"><input type="checkbox" data-k="rec_grayworld">Grey-world white balance</label>
+        <label class="check"><input type="checkbox" data-k="rec_retinex">Single-scale Retinex</label>
+        <label class="check"><input type="checkbox" data-k="rec_clahe">CLAHE (L channel)</label>
+        <div class="ctl"><label>CLAHE clip limit <b></b></label><input type="range" min="0.5" max="8" step="0.1" data-k="rec_clahe_clip"></div>
+        <div class="ctl"><label>Gamma <b></b></label><input type="range" min="0.3" max="2.5" step="0.05" data-k="rec_gamma"></div>
+        <label class="check" id="undistRow"><input type="checkbox" data-k="undistort">Undistort (robot camera intrinsics)</label>
+        <div class="row"><button class="btn small" data-reset="recovery">Reset recovery</button></div>
+        <div class="note">Applied in order: grey-world, Retinex, CLAHE, gamma. Code lives in <code>perception/vision.py</code>.</div>
+      </div>
+    </details>
+
+    <details>
+      <summary>Edges</summary>
+      <div class="body">
+        <div class="hsvgrid">
+          <div class="ctl"><label>Canny low <b></b></label><input type="range" min="0" max="300" step="5" data-k="canny_lo"></div>
+          <div class="ctl"><label>Canny high <b></b></label><input type="range" min="0" max="400" step="5" data-k="canny_hi"></div>
+        </div>
+      </div>
+    </details>
+
+    <details id="camPanel">
+      <summary>Robot camera stream</summary>
+      <div class="body">
+        <div class="ctl"><label>Brightness <b id="cbV"></b></label><input type="range" id="cb" min="0.2" max="2" step="0.05" value="1"></div>
+        <div class="ctl"><label>Contrast <b id="ccV"></b></label><input type="range" id="cc" min="0.2" max="2" step="0.05" value="1"></div>
+        <div class="ctl"><label>Saturation <b id="csV"></b></label><input type="range" id="cs" min="0" max="2" step="0.05" value="1"></div>
+        <div class="row"><button class="btn small" id="camApply">Apply to robot</button><button class="btn small" id="camReset">Reset to 1.0</button></div>
+        <div class="note warn">Changes the robot's own stream, so it also affects the robot's detection and other users of this shared robot. Reset before you leave.</div>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Log</summary>
+      <div class="body"><div id="log"></div><div class="note" id="savedNote"></div></div>
+    </details>
+  </aside>
+</main>
+
+<footer>
+  <span>res <b id="fRes">-</b></span>
+  <span>frame <b id="fId">-</b></span>
+  <span>grab <b id="fGrab">-</b></span>
+  <span>proc <b id="fProc">-</b></span>
+  <span>view fps <b id="fCli">-</b></span>
+  <span class="spacer"></span>
+  <span>xy <b id="fXY">-</b></span>
+  <span id="fRelWrap" style="display:none">rel <b id="fRel">-</b></span>
+  <span>RGB <b id="fRGB">-</b></span>
+  <span>HSV <b id="fHSV">-</b></span>
+  <span class="swatch" id="fSw"></span>
+</footer>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const img = $("img"), ovl = $("ovl"), ctx = img.getContext("2d", {willReadFrequently: true}), octx = ovl.getContext("2d");
+let S = null;            // last /state
+let settings = null;     // last known server settings
+let since = 0, imgW = 0, imgH = 0, scale = 1, cliFrames = 0, cliFps = 0;
+let mouse = null, pickMode = false, grid = false;
+const lastEdit = new Map();
+
+const fmt = (v, d = 1) => (v === null || v === undefined || Number.isNaN(v)) ? "-" : Number(v).toFixed(d);
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+async function post(url, body) {
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { flash(j.error || ("HTTP " + r.status)); throw new Error(j.error); }
+  return j;
+}
+const action = (name, extra = {}) => post("/action", Object.assign({action: name}, extra));
+let pending = {}, pendTimer = null;
+function setSetting(patch) {
+  Object.assign(pending, patch);
+  if (settings) Object.assign(settings, patch);
+  clearTimeout(pendTimer);
+  pendTimer = setTimeout(() => { const p = pending; pending = {}; post("/settings", p).catch(() => {}); }, 40);
+}
+let flashTimer = null;
+function flash(msg) {
+  const b = $("banner"); b.textContent = msg; b.style.display = "block";
+  clearTimeout(flashTimer); flashTimer = setTimeout(() => b.style.display = "none", 4000);
+}
+
+/* ---------------- frames ---------------- */
+function fit() {
+  if (!imgW) return;
+  const st = $("stage"), pad = 16;
+  scale = Math.min((st.clientWidth - pad) / imgW, (st.clientHeight - pad) / imgH);
+  scale = Math.max(0.1, Math.min(scale, 3));
+  for (const c of [img, ovl]) { c.style.width = (imgW * scale) + "px"; c.style.height = (imgH * scale) + "px"; }
+}
+window.addEventListener("resize", () => { fit(); drawOverlay(); });
+
+async function frameLoop() {
+  for (;;) {
+    try {
+      const r = await fetch("/frame.jpg?since=" + since, {cache: "no-store"});
+      if (r.status !== 200) { await sleep(150); continue; }
+      since = +r.headers.get("X-Frame-Id") || since;
+      const bmp = await createImageBitmap(await r.blob());
+      if (bmp.width !== imgW || bmp.height !== imgH) {
+        imgW = img.width = ovl.width = bmp.width; imgH = img.height = ovl.height = bmp.height;
+        $("wrap").style.display = "block"; $("nosignal").style.display = "none"; fit();
+      }
+      ctx.drawImage(bmp, 0, 0);
+      if (bmp.close) bmp.close();
+      cliFrames++;
+      drawOverlay(); readPixel();
+    } catch (e) { await sleep(500); }
+  }
+}
+setInterval(() => { cliFps = cliFrames; cliFrames = 0; $("fCli").textContent = cliFps; }, 1000);
+
+/* ---------------- overlay, pixel inspector, colour pick ---------------- */
+function drawOverlay() {
+  octx.clearRect(0, 0, ovl.width, ovl.height);
+  const lw = 1 / scale;
+  if (grid) {
+    octx.strokeStyle = "rgba(78,161,255,.35)"; octx.lineWidth = lw;
+    const n = 8;
+    for (let i = 1; i < n; i++) {
+      octx.beginPath(); octx.moveTo(imgW * i / n, 0); octx.lineTo(imgW * i / n, imgH); octx.stroke();
+      octx.beginPath(); octx.moveTo(0, imgH * i / n); octx.lineTo(imgW, imgH * i / n); octx.stroke();
+    }
+  }
+  if (mouse) {
+    octx.strokeStyle = pickMode ? "rgba(255,200,60,.9)" : "rgba(255,255,255,.55)"; octx.lineWidth = lw;
+    octx.setLineDash([4 * lw, 4 * lw]);
+    octx.beginPath(); octx.moveTo(mouse.x + .5, 0); octx.lineTo(mouse.x + .5, imgH); octx.stroke();
+    octx.beginPath(); octx.moveTo(0, mouse.y + .5); octx.lineTo(imgW, mouse.y + .5); octx.stroke();
+    octx.setLineDash([]);
+    if (pickMode) { octx.strokeRect(mouse.x - 2, mouse.y - 2, 5, 5); }
+  }
+}
+function rgb2hsv(r, g, b) {   // OpenCV scale: H 0-179, S 0-255, V 0-255
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0;
+  if (d) {
+    if (mx === r) h = ((g - b) / d) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4;
+    h *= 60; if (h < 0) h += 360;
+  }
+  return [Math.round(h / 2) % 180, mx ? Math.round(255 * d / mx) : 0, mx];
+}
+function sample(x, y, r = 0) {
+  const x0 = Math.max(0, x - r), y0 = Math.max(0, y - r);
+  const w = Math.min(imgW, x + r + 1) - x0, h = Math.min(imgH, y + r + 1) - y0;
+  const d = ctx.getImageData(x0, y0, w, h).data;
+  let R = 0, G = 0, B = 0, n = 0;
+  for (let i = 0; i < d.length; i += 4) { R += d[i]; G += d[i + 1]; B += d[i + 2]; n++; }
+  return [Math.round(R / n), Math.round(G / n), Math.round(B / n)];
+}
+function readPixel() {
+  if (!mouse || !imgW) return;
+  const [r, g, b] = sample(mouse.x, mouse.y);
+  const [h, s, v] = rgb2hsv(r, g, b);
+  $("fXY").textContent = mouse.x + "," + mouse.y;
+  $("fRGB").textContent = r + "," + g + "," + b;
+  $("fHSV").textContent = h + "," + s + "," + v;
+  $("fSw").style.background = `rgb(${r},${g},${b})`;
+  const vm = S && S.view_meta;
+  if (vm && vm.view === "workspace" && vm.crop_w && mouse.x < vm.crop_w) {
+    $("fRelWrap").style.display = ""; $("fRel").textContent = fmt(mouse.x / vm.crop_w, 3) + "," + fmt(mouse.y / vm.crop_h, 3);
+  } else $("fRelWrap").style.display = "none";
+}
+ovl.addEventListener("mousemove", (e) => {
+  const rc = ovl.getBoundingClientRect();
+  mouse = {x: Math.min(imgW - 1, Math.max(0, Math.floor((e.clientX - rc.left) / scale))),
+           y: Math.min(imgH - 1, Math.max(0, Math.floor((e.clientY - rc.top) / scale)))};
+  drawOverlay(); readPixel();
+});
+ovl.addEventListener("mouseleave", () => { mouse = null; drawOverlay(); });
+ovl.addEventListener("click", () => {
+  if (!pickMode || !mouse) return;
+  const [r, g, b] = sample(mouse.x, mouse.y, 2);
+  const [h, s, v] = rgb2hsv(r, g, b);
+  const dh = 10, lo = h - dh, hi = h + dh;
+  let hmin, hmax, inv = false;
+  if (lo < 0) { inv = true; hmin = hi; hmax = lo + 180; }          // keep [0, h+dh] and [h-dh+180, 179]
+  else if (hi > 179) { inv = true; hmin = hi - 180; hmax = lo; }   // keep [0, h+dh-180] and [h-dh, 179]
+  else { hmin = lo; hmax = hi; }
+  const patch = {color: "CUSTOM", invert_hue: inv, hsv_min: [hmin, Math.max(0, s - 70), Math.max(0, v - 70)],
+                 hsv_max: [hmax, 255, 255], view: "mask"};
+  setSetting(patch); markEdited(["hsv_min", "hsv_max", "invert_hue"]); syncControls(true);
+  flash(`Custom range from pixel HSV ${h},${s},${v}: H ${hmin}-${hmax}${inv ? " (wrapped)" : ""}, S>=${patch.hsv_min[1]}, V>=${patch.hsv_min[2]}`);
+  togglePick(false);
+});
+function togglePick(on) { pickMode = on === undefined ? !pickMode : on; ovl.classList.toggle("pick", pickMode); $("pickBtn").classList.toggle("on", pickMode); drawOverlay(); }
+$("pickBtn").onclick = () => togglePick();
+$("gridChk").onchange = (e) => { grid = e.target.checked; drawOverlay(); };
+
+/* ---------------- controls bound to settings ---------------- */
+const bound = [...document.querySelectorAll("[data-k]")];
+function markEdited(keys) { const t = Date.now(); for (const k of keys) lastEdit.set(k, t); }
+function ctlValue(el) {
+  const k = el.dataset.k, v = settings[k];
+  return el.dataset.i !== undefined ? v[+el.dataset.i] : v;
+}
+function showLabel(el) {
+  const b = el.closest(".ctl") && el.closest(".ctl").querySelector("label b");
+  if (b) b.textContent = el.step && +el.step < 1 ? Number(el.value).toFixed(el.step < 0.05 ? 3 : 2) : el.value;
+}
+for (const el of bound) {
+  el.addEventListener("input", () => {
+    if (!settings) return;
+    const k = el.dataset.k;
+    let v = el.type === "checkbox" ? el.checked : +el.value;
+    markEdited([k]);
+    if (el.dataset.i !== undefined) { const arr = settings[k].slice(); arr[+el.dataset.i] = v; v = arr; }
+    const patch = {[k]: v};
+    if (k.startsWith("hsv") || k === "invert_hue") { patch.color = "CUSTOM"; $("colorSel").value = "CUSTOM"; }
+    setSetting(patch); showLabel(el); badges();
+  });
+}
+function syncControls(force) {
+  if (!settings) return;
+  const now = Date.now();
+  for (const el of bound) {
+    if (!force && (document.activeElement === el || now - (lastEdit.get(el.dataset.k) || 0) < 1500)) continue;
+    const v = ctlValue(el);
+    if (el.type === "checkbox") el.checked = !!v; else el.value = v;
+    showLabel(el);
+  }
+  if (force || now - (lastEdit.get("color") || 0) > 1500) $("colorSel").value = settings.color;
+  if (force || now - (lastEdit.get("workspace") || 0) > 1500) { if ([...$("wsSelect").options].some(o => o.value === settings.workspace)) $("wsSelect").value = settings.workspace; }
+  for (const t of document.querySelectorAll(".tab")) t.classList.toggle("active", t.dataset.view === settings.view);
+  $("pauseBtn").textContent = settings.paused ? "Resume" : "Pause";
+  $("pauseBtn").classList.toggle("on", settings.paused);
+  badges();
+}
+$("colorSel").onchange = (e) => {
+  const c = e.target.value; markEdited(["color", "hsv_min", "hsv_max", "invert_hue"]);
+  if (c === "CUSTOM" || !S) { setSetting({color: c}); return; }
+  const [mn, mx, inv] = S.presets[c];
+  setSetting({color: c, hsv_min: mn, hsv_max: mx, invert_hue: inv}); syncControls(true);
+};
+for (const t of document.querySelectorAll(".tab")) t.onclick = () => setView(t.dataset.view);
+function setView(v) { setSetting({view: v}); markEdited(["view"]); syncControls(true); }
+for (const b of document.querySelectorAll("[data-reset]")) b.onclick = () => action("reset", {group: b.dataset.reset}).then(() => setTimeout(() => refresh(true), 100));
+function badges() {
+  if (!settings) return;
+  const s = settings, deg = [];
+  if (s.deg_brightness !== 1) deg.push("bright"); if (s.deg_shadow > 0) deg.push("shadow");
+  if (s.deg_blur > 0) deg.push("blur"); if (s.deg_noise > 0) deg.push("noise");
+  $("degBadge").textContent = deg.length ? deg.join(", ") : "off";
+  $("degBadge").style.color = deg.length ? "var(--warn)" : "";
+  const rec = [];
+  if (s.rec_grayworld) rec.push("grey"); if (s.rec_retinex) rec.push("retinex"); if (s.rec_clahe) rec.push("clahe");
+  if (Math.abs(s.rec_gamma - 1) > 1e-3) rec.push("gamma"); if (s.undistort) rec.push("undist");
+  $("recBadge").textContent = rec.length ? rec.join(", ") : "off";
+  $("recBadge").style.color = rec.length ? "var(--ok)" : "";
+}
+
+/* ---------------- header buttons ---------------- */
+$("pauseBtn").onclick = () => { setSetting({paused: !settings.paused}); markEdited(["paused"]); syncControls(true); };
+$("snapBtn").onclick = () => action("snapshot").then(j => flash("Saved " + j.saved)).catch(() => {});
+$("recBtn").onclick = () => action("record").then(() => refresh()).catch(() => {});
+$("reconnectBtn").onclick = () => action("reconnect").catch(() => {});
+$("moveBtn").onclick = () => { if (confirm("The arm will move to the saved observation pose at 40% speed. Workspace clear and e-stop in reach?")) action("move_observation").catch(() => {}); };
+$("wsSelect").onchange = (e) => { markEdited(["workspace"]); setSetting({workspace: e.target.value}); };
+const rdParams = () => ({shape: $("rdShape").value, color: $("rdColor").value, height_offset: +$("rdHo").value || 0});
+$("rdBtn").onclick = async () => {
+  $("rdBtn").disabled = true;
+  try { await action("robot_detect", rdParams()); } catch (e) {} finally { $("rdBtn").disabled = false; refresh(); }
+};
+$("repBtn").onclick = () => {
+  if (S && S.repeat.running) { action("cancel_repeat").catch(() => {}); return; }
+  action("repeat", Object.assign(rdParams(), {n: +$("repN").value || 20})).then(() => refresh()).catch(() => {});
+};
+for (const [id, out] of [["cb", "cbV"], ["cc", "ccV"], ["cs", "csV"]]) { $(id).oninput = () => $(out).textContent = (+$(id).value).toFixed(2); $(id).oninput(); }
+$("camApply").onclick = () => action("camera", {brightness: +$("cb").value, contrast: +$("cc").value, saturation: +$("cs").value}).catch(() => {});
+$("camReset").onclick = () => { for (const id of ["cb", "cc", "cs"]) { $(id).value = 1; $(id).oninput(); } $("camApply").onclick(); };
+
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" && e.target.type !== "range" && e.target.type !== "checkbox") return;
+  if (e.target.tagName === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) return;
+  const views = ["camera", "processed", "markers", "workspace", "mask", "edges", "split"];
+  if (e.key >= "1" && e.key <= "7") { setView(views[+e.key - 1]); e.preventDefault(); }
+  else if (e.key === " ") { $("pauseBtn").onclick(); e.preventDefault(); }
+  else if (e.key === "s" || e.key === "S") $("snapBtn").onclick();
+  else if (e.key === "r" || e.key === "R") $("recBtn").onclick();
+  else if (e.key === "g" || e.key === "G") { $("gridChk").checked = !grid; $("gridChk").onchange({target: $("gridChk")}); }
+  else if (e.key === "p" || e.key === "P") togglePick();
+  else if (e.key === "Escape") togglePick(false);
+});
+
+/* ---------------- state polling and panels ---------------- */
+function drawHist(h) {
+  const c = $("hist"), g = c.getContext("2d"), W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+  g.strokeStyle = "rgba(255,255,255,.06)"; g.lineWidth = 1;
+  for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(W * i / 4, 0); g.lineTo(W * i / 4, H); g.stroke(); }
+  if (!h) return;
+  const cols = ["240,86,92", "56,201,138", "78,161,255"];
+  g.globalCompositeOperation = "lighter";
+  h.forEach((ch, k) => {
+    const n = ch.length;
+    g.beginPath(); g.moveTo(0, H);
+    ch.forEach((v, i) => g.lineTo(i / (n - 1) * W, H - 4 - v * (H - 10)));
+    g.lineTo(W, H); g.closePath();
+    g.fillStyle = `rgba(${cols[k]},.28)`; g.fill();
+    g.strokeStyle = `rgba(${cols[k]},.9)`; g.lineWidth = 2; g.stroke();
+  });
+  g.globalCompositeOperation = "source-over";
+}
+function kv(el, pairs) { el.innerHTML = pairs.map(([k, v]) => `<span>${esc(k)}</span><span>${v}</span>`).join(""); }
+const ok = (t) => `<span style="color:var(--ok)">${t}</span>`, bad = (t) => `<span style="color:var(--bad)">${t}</span>`, warnTxt = (t) => `<span style="color:var(--warn)">${t}</span>`;
+
+function render() {
+  const st = S.stats || {}, rb = S.robot || {};
+  // header
+  $("srcLabel").textContent = S.source;
+  $("connDot").className = "dot " + (!S.is_robot ? "warn" : rb.connected ? "ok" : "bad");
+  $("wsPill").textContent = `${settings.workspace}  ratio ${fmt(S.ratio, 3)}`;
+  $("fpsPill").textContent = `${fmt(st.fps, 1)} fps`;
+  $("recPill").style.display = S.recording ? "" : "none";
+  $("recBtn").textContent = S.recording ? "Stop" : "Record"; $("recBtn").classList.toggle("on", !!S.recording);
+  // footer
+  $("fRes").textContent = st.width ? `${st.width}x${st.height}` : "-";
+  $("fId").textContent = since; $("fGrab").textContent = fmt(st.grab_ms, 0) + " ms"; $("fProc").textContent = fmt(st.proc_ms, 0) + " ms";
+  // robot
+  const robotOnly = S.is_robot;
+  for (const id of ["rdBtn", "repBtn", "reconnectBtn", "camApply", "camReset", "wsSelect"]) $(id).disabled = !robotOnly || (!rb.connected && id !== "reconnectBtn");
+  $("moveBtn").style.display = S.allow_move ? "" : "none"; $("moveBtn").disabled = !rb.connected || !!S.busy;
+  $("robotBadge").innerHTML = !robotOnly ? warnTxt("replay") : rb.connected ? ok("connected") : bad("offline");
+  if (!imgW) $("nosignal").textContent = robotOnly && !rb.connected ? `Robot offline at ${rb.host}, retrying every 3 s. Check: ping -c 4 ${rb.host} and nc -vz ${rb.host} 40001` : "Waiting for frames...";
+  if (robotOnly) {
+    kv($("robotKv"), [
+      ["host", esc(rb.host || "-")],
+      ["calibration", rb.calibration_needed === undefined ? "-" : rb.calibration_needed ? bad("NEEDED") : ok("ok")],
+      ["tool", esc(rb.tool || "-")],
+      ["learning mode", rb.learning_mode === undefined ? "-" : rb.learning_mode ? warnTxt("on") : "off"],
+      ["motor errors", rb.motor_errors ? bad("yes") : rb.motor_errors === false ? "none" : "-"],
+      ["Pi temp", rb.rpi_temperature !== undefined ? fmt(rb.rpi_temperature, 0) + " C" : "-"],
+      ["stream b/c/s", rb.camera_params ? rb.camera_params.map(v => fmt(v, 2)).join(" / ") : "-"],
+      ["status", S.busy ? warnTxt(esc(S.busy)) : rb.connected ? "idle" : bad(esc((rb.error || "not connected").slice(0, 60)))],
+    ]);
+    const ws = rb.workspaces || [];
+    const sel = $("wsSelect"), cur = [...sel.options].map(o => o.value).join("|");
+    const want = (ws.includes(settings.workspace) ? ws : [settings.workspace, ...ws]);
+    if (cur !== want.join("|")) { sel.innerHTML = want.map(w => `<option>${esc(w)}</option>`).join(""); sel.value = settings.workspace; }
+  } else {
+    kv($("robotKv"), [["mode", "replaying frames"], ["robot features", "disabled"]]);
+    $("wsSelect").innerHTML = `<option>${esc(settings.workspace)}</option>`;
+  }
+  const rd = S.robot_detection;
+  if (rd) {
+    const age = Math.round(Date.now() / 1000 - rd.time);
+    $("rdResult").innerHTML = `<div class="result">${rd.found
+      ? `<div class="big">${esc(rd.color)} ${esc(rd.shape)}</div>x ${fmt(rd.x_mm)} mm, y ${fmt(rd.y_mm)} mm, z ${fmt(rd.z_mm)} mm, yaw ${fmt(rd.yaw_deg)}&deg;<br>`
+        + (rd.rel ? `workspace rel ${fmt(rd.rel[0], 3)}, ${fmt(rd.rel[1], 3)} (green X in Workspace view)<br>` : "")
+      : `<div class="big" style="color:var(--bad)">Nothing found</div>`}
+      <span style="color:var(--mute)">filter ${esc(rd.filter)}, ${fmt(rd.detect_s, 2)} s, ${age} s ago</span></div>`;
+  }
+  const rp = S.repeat;
+  $("repBtn").textContent = rp.running ? "Cancel" : "Repeat";
+  if (rp.running || rp.summary) {
+    let h = `<div class="result">`;
+    if (rp.running) h += `Repeat ${rp.done}/${rp.total}<div class="progress"><i style="width:${100 * rp.done / Math.max(1, rp.total)}%"></i></div>`;
+    const sm = rp.summary;
+    if (sm) {
+      h += `<div class="big">Found ${sm.found}/${sm.n}</div>`;
+      if (sm.found) h += `x ${fmt(sm.x_mean)} &plusmn; ${fmt(sm.x_std, 2)} mm (range ${fmt(sm.x_range, 2)})<br>y ${fmt(sm.y_mean)} &plusmn; ${fmt(sm.y_std, 2)} mm (range ${fmt(sm.y_range, 2)})<br>`
+        + `shapes ${esc(Object.entries(sm.shapes).map(([k, v]) => k + " " + v).join(", "))}<br>colours ${esc(Object.entries(sm.colors).map(([k, v]) => k + " " + v).join(", "))}<br>`;
+      h += `<span style="color:var(--mute)">${esc(rp.file || "")}</span>`;
+    }
+    $("repResult").innerHTML = h + "</div>";
+  }
+  // stats
+  drawHist(st.hist);
+  const m = st.mean_rgb || [0, 0, 0];
+  $("bars").innerHTML = ["R", "G", "B"].map((c, i) => `<span style="color:${["#f0565c", "#38c98a", "#4ea1ff"][i]}">${c}</span><div class="bar"><i style="width:${m[i] / 2.55}%;background:${["#f0565c", "#38c98a", "#4ea1ff"][i]}"></i></div><span style="font-family:var(--mono);text-align:right">${fmt(m[i], 0)}</span>`).join("");
+  const gc = st.green_cast;
+  kv($("statKv"), [
+    ["brightness (camera / processed)", `${fmt(st.brightness_raw, 0)} / ${fmt(st.brightness, 0)}`],
+    ["green cast G/((R+B)/2)", gc === undefined ? "-" : (gc > 1.08 ? warnTxt(fmt(gc, 3)) : fmt(gc, 3))],
+    ["marker candidates", st.markers_found ?? "-"],
+    ["workspace crop", st.workspace_ok ? ok("found") : bad("not found")],
+  ]);
+  $("markBadge").innerHTML = st.workspace_ok ? ok("workspace ok") : bad(`markers ${st.markers_found ?? 0}`);
+  // detections
+  const dets = st.detections || [];
+  $("detBadge").textContent = dets.length;
+  $("detBody").innerHTML = dets.length ? dets.map(d => `<tr><td>${d.id}</td><td>${esc(d.shape)}</td><td>${fmt(d.x_rel, 3)}</td><td>${fmt(d.y_rel, 3)}</td><td>${fmt(d.area_px, 0)}</td><td>${fmt(d.angle_deg, 0)}</td></tr>`).join("")
+    : `<tr><td colspan="6" style="text-align:center;color:var(--mute)">${st.workspace_ok ? "nothing above min area" : "no workspace crop"}</td></tr>`;
+  // undistort only with intrinsics
+  $("undistRow").style.opacity = S.has_intrinsics ? 1 : 0.4;
+  $("undistRow").querySelector("input").disabled = !S.has_intrinsics;
+  // log
+  const lg = $("log"), atBottom = lg.scrollTop + lg.clientHeight >= lg.scrollHeight - 4;
+  lg.textContent = (S.log || []).join("\n");
+  if (atBottom) lg.scrollTop = lg.scrollHeight;
+  $("savedNote").textContent = S.last_saved ? "Last saved: " + S.last_saved : "Snapshots and recordings go to data/gui/";
+}
+
+let firstState = true;
+async function refresh(force) {
+  try {
+    const r = await fetch("/state", {cache: "no-store"});
+    S = await r.json();
+    const local = settings;
+    settings = Object.assign({}, S.settings, pending);
+    if (firstState || force) { syncControls(true); firstState = false; } else syncControls(false);
+    render();
+  } catch (e) { $("connDot").className = "dot bad"; $("srcLabel").textContent = "GUI server not responding"; }
+}
+setInterval(refresh, 300);
+refresh(true);
+frameLoop();
+</script>
+</body>
+</html>
+"""
+
+if __name__ == "__main__":
+    main()

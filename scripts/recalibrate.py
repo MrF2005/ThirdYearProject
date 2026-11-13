@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
-from pyniryo import NiryoRobot
+from execution.connection import connect
 
 from execution import Executor, ensure_ready, record_pose
 from execution.calibration import calibrate_robot, calibrate_workspace
@@ -126,7 +126,7 @@ def main():
     log["robot_moved"] = "y" if ask_yes_no("Has the ROBOT (base) moved or been power-cycled?") else "n"
     log["lighting"] = input("Lighting and conditions (e.g. 'indoor, window light, blinds open'): ").strip()
 
-    robot = NiryoRobot(args.host)
+    robot = connect(args.host)
     try:
         print("\n== 1/5 Robot auto-calibration")
         if args.skip_robot_cal:

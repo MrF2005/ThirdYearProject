@@ -56,3 +56,13 @@ timestamp,condition,workspace,trial,shape_filter,color_filter,found,found_shape,
 2026-11-10T12:12:46,baseline,Test_2,3,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,432.7,-11.6,41.7,-48.4,0.19,14.85,,offset dx=0.0 dy=-7.0 mm
 2026-11-10T12:13:14,baseline,Test_2,1,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,438.6,-15.1,42.3,-48.4,0.22,9.8,,offset dx=0.0 dy=-7.0 mm
 2026-11-10T12:15:35,baseline,Test_2,1,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,442.0,-15.5,43.8,-48.4,0.21,22.39,,offset dx=0.0 dy=-7.0 mm
+2026-11-13T12:01:56,baseline,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,260.9,-49.2,41.9,-53.3,0.27,23.5,1,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:02:25,baseline,Test_2,2,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,243.2,7.6,41.4,-53.3,0.24,19.63,0,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:03:12,baseline,Test_2,3,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,242.7,-61.3,41.9,-53.3,0.18,26.62,1,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:03:41,baseline,Test_2,4,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,331.1,-59.8,42.4,-53.3,0.17,27.93,1,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:04:10,baseline,Test_2,5,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,214.2,16.1,41.2,-53.3,0.22,18.74,0,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:04:37,baseline,Test_2,6,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,287.0,-96.3,42.4,-53.3,0.36,19.31,1,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:05:07,baseline,Test_2,7,square,red,0,,,,,,,0.15,0.64,0,not detected
+2026-11-13T12:05:13,baseline,Test_2,8,square,red,0,,,,,,,0.21,0.54,0,not detected
+2026-11-13T12:05:19,baseline,Test_2,9,square,red,0,,,,,,,0.24,0.58,0,not detected
+2026-11-13T12:05:26,baseline,Test_2,10,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,296.9,-28.7,42.0,-53.3,0.31,17.73,0,offset dx=0.0 dy=-7.5 mm
