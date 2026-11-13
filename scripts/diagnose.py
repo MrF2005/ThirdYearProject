@@ -76,7 +76,7 @@ def main():
             calibrate_robot(robot)
             calibrated = True
         else:
-            warn("Robot needs calibration. Re-run with --calibrate, or use recalibrate.py.")
+            warn("Robot needs calibration. Re-run with --calibrate, or use scripts/recalibrate.py.")
 
         section(4, "Pose and joints")
         joints = read_pose(robot)

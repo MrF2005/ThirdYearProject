@@ -8,7 +8,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from perception import Perception
+from .detector import Perception
 
 OUT_DIR = Path("data/frames")
 
