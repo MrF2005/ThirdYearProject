@@ -14,8 +14,8 @@ Steps:
   5. Append one row to logs/calibration_log.csv with every field below.
 
 Usage:
-    python3 recalibrate.py --host 10.30.18.12
-    python3 recalibrate.py --host 10.30.18.12 --skip-robot-cal    # robot not power-cycled or moved
+    python3 scripts/recalibrate.py --host 10.30.18.12
+    python3 scripts/recalibrate.py --host 10.30.18.12 --skip-robot-cal    # robot not power-cycled or moved
 
 Keep a hand near the e-stop. Clear the workspace before step 1.
 """
@@ -24,6 +24,16 @@ import csv
 import sys
 from datetime import datetime
 from pathlib import Path
+
+import os
+import sys
+from pathlib import Path
+
+# Run from the project root so the layer packages import and data paths
+# (saved_poses.json, results.csv, logs/, data/frames/) resolve the same way.
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+os.chdir(ROOT)
 
 from pyniryo import NiryoRobot
 

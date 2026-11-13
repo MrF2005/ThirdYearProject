@@ -5,6 +5,16 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import os
+import sys
+from pathlib import Path
+
+# Run from the project root so the layer packages import and data paths
+# (saved_poses.json, results.csv, logs/, data/frames/) resolve the same way.
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+os.chdir(ROOT)
+
 from pyniryo import NiryoRobot
 from perception import Perception
 from task_logic import TaskLogic
