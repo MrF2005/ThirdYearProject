@@ -1,0 +1,58 @@
+timestamp,condition,workspace,trial,shape_filter,color_filter,found,found_shape,found_color,est_x_mm,est_y_mm,est_z_mm,est_yaw_deg,detect_s,total_s,success,notes
+2026-11-06T14:23:04,recal_check,Test_2,1,any,red+blue,1,ObjectShape.SQUARE,ObjectColor.RED,250.4,-5.5,42.1,-178.5,0.38,25.86,1,dropped too early due to angle of gripper
+2026-11-06T14:23:39,recal_check,Test_2,2,any,red+blue,1,ObjectShape.SQUARE,ObjectColor.BLUE,192.5,-48.6,41.7,-178.5,0.4,27.07,1,did not encounter same issue as red square
+2026-11-06T14:24:27,recal_check,Test_2,3,any,red+blue,1,ObjectShape.CIRCLE,ObjectColor.RED,137.4,50.0,41.4,1.5,0.17,28.59,1,
+2026-11-06T14:24:59,recal_check,Test_2,4,any,red+blue,1,ObjectShape.CIRCLE,ObjectColor.BLUE,126.9,-57.3,41.3,1.5,0.37,26.55,0,gripper stuck on base of robot
+2026-11-06T14:25:36,recal_check,Test_2,5,any,red+blue,1,ObjectShape.CIRCLE,ObjectColor.BLUE,260.8,-58.6,42.1,1.5,0.49,26.5,0,was not aligned to centre of circle to grip effectively
+2026-11-09T14:23:35,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,254.1,-2.6,42.4,-22.3,0.18,34.77,1,offset dx=0.0 dy=-7.5 mm
+2026-11-09T14:27:18,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,232.4,-39.2,42.3,-22.3,0.25,24.52,1,offset dx=0.0 dy=-7.5 mm
+2026-11-09T14:29:19,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,232.6,-61.1,48.4,-22.3,0.26,30.15,0,test without dy and height alterations - evidently needed
+2026-11-09T14:31:16,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,236.4,-67.0,42.5,-22.3,0.48,82.02,1,"offset dx=0.0 dy=-7.5 mm corrections to dy and height reintroduced, and pick of RED SQUARE worked fine"
+2026-11-09T14:34:01,baseline,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,252.0,6.3,42.3,-22.3,0.3,25.41,1,offset dx=0.0 dy=-7.5 mm
+2026-11-09T14:34:31,baseline,Test_2,2,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,217.1,-43.1,42.2,-22.3,0.61,26.22,1,offset dx=0.0 dy=-7.5 mm
+2026-11-09T14:34:59,baseline,Test_2,3,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,292.9,51.1,42.6,-22.3,0.24,28.53,0,offset dx=0.0 dy=-7.5 mm
+2026-11-09T14:35:31,baseline,Test_2,4,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,261.0,-91.3,42.9,-22.3,0.31,26.05,1,offset dx=0.0 dy=-7.5 mm
+2026-11-09T14:36:00,baseline,Test_2,5,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,251.6,93.3,41.9,-22.3,0.29,23.92,0,offset dx=0.0 dy=-7.5 mm
+2026-11-09T14:36:28,baseline,Test_2,6,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,162.7,0.0,41.3,-22.3,0.3,26.32,1,offset dx=0.0 dy=-7.5 mm
+2026-11-09T14:36:58,baseline,Test_2,7,square,red,0,,,,,,,0.19,0.67,0,not detected object on marker 4
+2026-11-09T14:37:11,baseline,Test_2,8,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,339.8,2.4,43.3,-22.3,0.42,25.96,0,"offset dx=0.0 dy=-7.5 mm detected correctly, incorrect grip caused object to slip"
+2026-11-09T14:37:51,baseline,Test_2,9,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,339.0,7.7,43.3,-22.3,0.21,71.63,1,offset dx=0.0 dy=-7.5 mm potential white cable on table that has skewed results
+2026-11-09T14:39:20,baseline,Test_2,10,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,252.2,92.8,41.9,-22.3,0.21,41.81,0,"offset dx=0.0 dy=-7.5 mm correct identification, false grip"
+2026-11-09T14:51:31,grip_test,Test_2,1,square,red,0,,,,,,,0.25,0.98,0,not detected
+2026-11-09T14:52:44,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,254.4,75.8,42.8,18.0,0.15,41.22,0,"offset dx=0.0 dy=-7.5 mm gripper 3 used, retrying with gripper 2"
+2026-11-09T14:53:43,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,256.8,72.2,42.8,18.0,0.21,36.22,0,offset dx=0.0 dy=-7.5 mm
+2026-11-09T14:54:25,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,256.2,75.2,42.8,18.0,0.27,101.83,0,offset dx=0.0 dy=-7.5 mm
+2026-11-09T14:56:17,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,258.0,73.4,42.9,18.0,0.29,21.51,0,offset dx=0.0 dy=-7.5 mm
+2026-11-09T14:56:48,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,253.3,-83.9,42.3,18.0,0.28,17.62,0,offset dx=0.0 dy=-7.5 mm M1 used
+2026-11-09T14:57:20,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,334.3,-7.0,43.4,18.0,0.29,19.2,0,offset dx=0.0 dy=-7.5 mm
+2026-11-09T14:57:52,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,257.3,-12.4,42.6,18.0,0.22,20.61,0,offset dx=0.0 dy=-7.5 mm
+2026-11-09T14:58:26,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,216.5,-50.6,42.0,18.0,0.23,85.88,0,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:14:59,grip_test,Test_2,1,square,red,0,,,,,,,1.1,3.74,0,not detected there is an object there
+2026-11-10T11:15:19,grip_test,Test_2,1,square,red,0,,,,,,,0.14,0.6,0,not detected
+2026-11-10T11:15:28,grip_test,Test_2,1,square,red,0,,,,,,,0.15,0.63,0,not detected
+2026-11-10T11:20:30,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,250.9,28.4,42.5,20.6,0.2,37.36,0,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:21:15,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,251.7,15.3,41.5,-159.5,0.17,58.94,0,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:22:22,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,237.7,29.3,40.4,20.6,0.24,18.26,1,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:29:08,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,238.3,47.1,41.5,20.5,0.16,19.66,0,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:30:21,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,213.9,-35.0,41.1,20.5,0.16,51.15,1,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:31:20,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,199.6,-26.0,41.0,20.6,0.27,27.93,1,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:47:47,baseline,Test_2,1,any,any,1,ObjectShape.CIRCLE,ObjectColor.GREEN,176.2,21.2,47.9,20.6,0.19,24.73,0,
+2026-11-10T11:48:15,baseline,Test_2,2,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,283.5,2.8,48.7,20.5,0.21,154.34,1,
+2026-11-10T11:50:52,baseline,Test_2,3,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,219.0,-41.5,48.1,20.6,0.2,32.26,0,
+2026-11-10T11:51:25,baseline,Test_2,4,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,218.4,-40.9,48.1,20.6,0.21,22.73,,
+2026-11-10T11:51:55,baseline,Test_2,1,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,218.5,-40.8,40.1,20.6,0.19,14.87,,
+2026-11-10T11:52:24,baseline,Test_2,1,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,218.5,-46.6,40.1,20.6,0.22,38.35,1,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:53:04,baseline,Test_2,2,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,276.1,5.9,40.6,20.6,0.31,20.35,1,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:53:26,baseline,Test_2,3,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,196.4,44.2,40.2,20.6,0.28,18.55,1,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:53:46,baseline,Test_2,4,any,any,1,ObjectShape.SQUARE,ObjectColor.BLUE,161.8,-40.8,39.7,-159.5,0.28,24.14,0,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:54:14,baseline,Test_2,5,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,253.5,-38.9,40.4,20.5,0.19,17.81,1,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:54:38,baseline,Test_2,6,any,any,1,ObjectShape.SQUARE,ObjectColor.GREEN,144.2,-15.3,39.6,20.5,0.48,20.03,0,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:55:17,baseline,Test_2,7,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,187.5,-41.2,39.9,20.6,0.31,49.61,1,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:56:13,baseline,Test_2,8,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,218.6,-6.4,40.2,20.5,0.28,18.73,1,offset dx=0.0 dy=-7.5 mm
+2026-11-10T11:56:34,baseline,Test_2,9,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,308.9,14.7,40.9,20.6,0.15,17.73,0,offset dx=0.0 dy=-7.5 mm alignment on square was off by ~5mm
+2026-11-10T11:57:02,baseline,Test_2,10,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,267.3,-30.1,40.5,20.6,0.19,18.2,1,offset dx=0.0 dy=-7.5 mm prior failures in this trial run down to reflection from Ned body / LED ring reflecting on mat
+2026-11-10T12:12:05,baseline,Test_2,1,any,any,1,ObjectShape.CIRCLE,ObjectColor.BLUE,293.0,0.0,40.1,-48.4,0.28,19.59,0,offset dx=0.0 dy=-7.0 mm
+2026-11-10T12:12:26,baseline,Test_2,2,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,357.5,-69.4,41.6,-48.4,0.16,17.37,0,offset dx=0.0 dy=-7.0 mm
+2026-11-10T12:12:46,baseline,Test_2,3,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,432.7,-11.6,41.7,-48.4,0.19,14.85,,offset dx=0.0 dy=-7.0 mm
+2026-11-10T12:13:14,baseline,Test_2,1,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,438.6,-15.1,42.3,-48.4,0.22,9.8,,offset dx=0.0 dy=-7.0 mm
+2026-11-10T12:15:35,baseline,Test_2,1,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,442.0,-15.5,43.8,-48.4,0.21,22.39,,offset dx=0.0 dy=-7.0 mm

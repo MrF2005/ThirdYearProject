@@ -1,0 +1,38 @@
+timestamp,condition,workspace,trial,shape_filter,color_filter,found,found_shape,found_color,est_x_mm,est_y_mm,est_z_mm,est_yaw_deg,detect_s,total_s,success,notes
+2026-11-06T13:06:02,baseline,Test_2,1,any,any,0,,,,,,,1.27,3.92,0,not detected
+2026-11-06T13:08:09,baseline,Test_2,2,any,any,0,,,,,,,0.18,3.11,0,not detected
+2026-11-06T13:09:26,baseline,Test_2,3,any,any,1,ObjectShape.CIRCLE,ObjectColor.RED,259.8,-17,48.9,-2.7,0.18,25.93,0,
+2026-11-06T13:11:07,baseline,Test_2,1,any,any,1,ObjectShape.CIRCLE,ObjectColor.GREEN,312.2,-65.8,49.7,-2.7,0.23,26.33,0,About an inch too towards marker 2
+2026-11-06T13:11:57,baseline,Test_2,2,any,any,0,,,,,,,0.19,0.49,0,not detected
+2026-11-06T13:12:08,baseline,Test_2,3,any,any,0,,,,,,,0.21,0.61,0,not detected
+2026-11-06T13:21:09,baseline,Test_2,1,any,any,1,ObjectShape.SQUARE,ObjectColor.BLUE,314.9,9.7,49.5,-4.9,0.45,27.32,0,
+2026-11-06T13:21:46,baseline,Test_2,2,any,any,1,ObjectShape.SQUARE,ObjectColor.GREEN,251.5,58.1,48.4,-4.9,0.26,24.77,0,
+2026-11-06T13:22:19,baseline,Test_2,3,any,any,1,ObjectShape.SQUARE,ObjectColor.GREEN,250.7,58.1,48.4,-4.9,0.17,90.12,0,
+2026-11-06T13:23:58,baseline,Test_2,1,any,any,0,,,,,,,,0.28,0,error: Command MOVE_JOINTS KO : An error occured while executing the last command : clear_collision_detected() must be called before attempting a new move command
+2026-11-06T13:24:43,baseline,Test_2,2,any,any,0,,,,,,,,0.27,0,error: Command MOVE_JOINTS KO : An error occured while executing the last command : clear_collision_detected() must be called before attempting a new move command
+2026-11-06T13:25:14,baseline,Test_2,1,any,any,1,ObjectShape.CIRCLE,ObjectColor.GREEN,309.8,23.4,49.4,-4.9,0.36,35.26,0,
+2026-11-06T13:25:58,baseline,Test_2,2,any,any,1,ObjectShape.SQUARE,ObjectColor.GREEN,269.3,41.4,48.8,-4.9,0.29,31.74,0,
+2026-11-06T13:26:37,baseline,Test_2,3,any,any,1,ObjectShape.SQUARE,ObjectColor.GREEN,270.1,39.8,48.8,-4.9,0.18,93.88,0,
+2026-11-06T13:45:22,baseline,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,305.2,-12.7,49.3,173.2,0.26,42.39,1,nearly
+2026-11-06T13:46:17,baseline,Test_2,2,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,307.7,-12,49.3,173.2,0.2,28.09,1,nearly
+2026-11-06T13:47:02,baseline,Test_2,3,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,307.7,-10.4,49.3,173.2,0.71,28.22,1,nearly
+2026-11-06T13:49:24,offset_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,304.5,-7.9,49.2,173.2,0.43,26.88,0,offset dx=0.0 dy=5.0 mm
+2026-11-06T13:50:03,offset_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,304.5,-7.9,49.2,173.2,0.17,25.47,0,offset dx=0.0 dy=-5.0 mm
+2026-11-06T13:50:42,offset_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,304.5,-6.3,49.2,173.2,0.2,38.49,1,offset dx=0.0 dy=-7.5 mm
+2026-11-06T13:51:59,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,304.4,-10.3,47.2,173.2,0.2,34.06,0,offset dx=0.0 dy=5.0 mm
+2026-11-06T13:53:07,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,306,-11.1,46.3,173.2,0.18,41.55,0,offset dx=0.0 dy=-7.5 mm
+2026-11-06T13:53:59,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,306,-8.7,45.3,173.2,0.31,28.73,0,offset dx=0.0 dy=-7.5 mm
+2026-11-06T13:55:07,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,308.4,-12,45.3,173.2,0.22,28.4,1,offset dx=0.0 dy=-7.5 mm
+2026-11-06T13:55:52,grip_test,Test_2,1,square,red,0,,,,,,,0.18,0.49,0,not detected
+2026-11-06T13:56:09,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,305.9,-13.5,43.3,173.2,0.24,54.58,1,offset dx=0.0 dy=-7.5 mm
+2026-11-06T13:59:47,grip_test_circle,Test_2,1,any,red,1,ObjectShape.CIRCLE,ObjectColor.RED,363.3,-63.5,44.5,173.2,0.29,34.56,1,offset dx=0.0 dy=-7.5 mm
+2026-11-06T14:01:56,grip_test_blue,Test_2,1,any,red+blue,1,ObjectShape.CIRCLE,ObjectColor.BLUE,265.5,30.5,42.4,173.2,0.47,26.64,1,offset dx=0.0 dy=-7.5 mm
+2026-11-06T14:03:06,baseline,Test_2,1,any,red+blue,1,ObjectShape.CIRCLE,ObjectColor.BLUE,370.1,54.5,44.3,173.2,0.37,26.97,0,offset dx=0.0 dy=-7.5 mm
+2026-11-06T14:03:38,baseline,Test_2,2,any,red+blue,1,ObjectShape.CIRCLE,ObjectColor.BLUE,374.5,-70.9,44.7,173.2,0.34,34.22,0,offset dx=0.0 dy=-7.5 mm y coord is the issue - seems to have more effect on blue than it does on red
+2026-11-06T14:04:55,baseline,Test_2,3,any,red+blue,1,ObjectShape.CIRCLE,ObjectColor.RED,233.2,58.4,41.7,-6.9,0.2,28.08,0,offset dx=0.0 dy=-7.5 mm
+2026-11-06T14:05:32,baseline,Test_2,4,any,red+blue,1,ObjectShape.SQUARE,ObjectColor.RED,237.1,-72.6,42.1,173.2,0.26,32.12,0,offset dx=0.0 dy=-7.5 mm
+2026-11-06T14:06:13,grip_test,Test_2,1,any,red+blue,1,ObjectShape.SQUARE,ObjectColor.RED,258.5,37.1,42.3,-6.9,0.17,23.81,1,offset dx=0.0 dy=-10.0 mm
+2026-11-06T14:06:50,grip_test,Test_2,1,any,red+blue,0,,,,,,,0.34,0.71,0,not detected
+2026-11-06T14:06:59,grip_test,Test_2,1,any,red+blue,1,ObjectShape.SQUARE,ObjectColor.BLUE,374.8,48,44.4,173.2,0.42,30.41,0,offset dx=0.0 dy=-10.0 mm
+2026-11-06T14:07:36,grip_test,Test_2,1,any,red+blue,1,ObjectShape.SQUARE,ObjectColor.BLUE,261.6,-56.2,42.5,173.2,0.43,24.65,1,offset dx=0.0 dy=-10.0 mm
+2026-11-06T14:08:20,grip_test,Test_2,1,any,red+blue,1,ObjectShape.SQUARE,ObjectColor.BLUE,376.6,44.7,44.5,-6.9,0.44,45.95,1,offset dx=0.0 dy=-10.0 mm
