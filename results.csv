@@ -99,3 +99,66 @@ Message : Goal has been aborted : Command has been aborted due to a collision or
 2026-11-18T14:00:34,clutter_5pieces,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,232.7,44.8,42.7,7.0,0.38,23.93,0,[robot] offset dx=0.0 dy=-7.5 mm touched and slipped
 2026-11-18T14:01:03,clutter_5pieces,Test_2,2,square,red,0,,,,,,,0.2,0.59,0,not detected 5 objects on mat
 2026-11-18T14:01:27,clutter_5pieces,Test_2,3,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,327.0,15.0,43.7,7.0,0.17,23.32,0,[robot] offset dx=0.0 dy=-7.5 mm off centre significantly - touched and slipped
+2026-11-20T15:57:18,pos_centre_red_square,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,275.8,-3.7,42.9,3.8,0.35,72.52,0,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T15:58:43,pos_m1_red_square,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,274.8,-77.0,42.8,3.8,0.31,23.85,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T15:59:15,pos_m2_red_square,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,198.7,5.3,42.3,3.8,0.29,25.88,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T15:59:56,pos_m3_red_square,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,278.4,77.9,43.0,3.8,0.46,23.94,0,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:00:29,pos_m4_red_square,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,359.9,-4.1,43.6,3.8,0.44,24.1,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:01:01,pos_centre_red_circle,Test_2,1,circle,red,1,ObjectShape.CIRCLE,ObjectColor.RED,279.6,0.9,42.9,3.8,0.39,26.24,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:01:35,pos_m1_red_circle,Test_2,1,circle,red,1,ObjectShape.CIRCLE,ObjectColor.RED,272.4,-79.3,42.8,3.8,0.28,24.6,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:02:09,pos_m2_red_circle,Test_2,1,circle,red,1,ObjectShape.CIRCLE,ObjectColor.RED,198.0,2.3,42.2,3.8,0.29,24.66,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:02:42,pos_m3_red_circle,Test_2,1,circle,red,1,ObjectShape.CIRCLE,ObjectColor.RED,282.9,85.4,43.0,3.8,0.43,28.26,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:03:22,pos_m4_red_circle,Test_2,1,circle,red,1,ObjectShape.CIRCLE,ObjectColor.RED,363.0,-13.7,43.6,3.8,0.24,23.62,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:03:55,pos_centre_green_square,Test_2,1,square,green,0,,,,,,,0.31,0.74,0,not detected
+2026-11-20T16:04:27,pos_m1_green_square,Test_2,1,square,green,1,ObjectShape.SQUARE,ObjectColor.GREEN,268.4,-67.6,42.8,-176.2,0.2,34.22,0,[robot] offset dx=0.0 dy=-7.5 mm gripper inverted by 45 degrees
+2026-11-20T16:05:21,pos_m2_green_square,Test_2,1,square,green,1,ObjectShape.SQUARE,ObjectColor.GREEN,258.5,-20.6,42.7,3.8,0.28,35.29,0,"[robot] offset dx=0.0 dy=-7.5 mm phantom object detected between m1 and 2, and gripper rotated 45 degrees"
+2026-11-20T16:06:24,pos_m3_green_square,Test_2,1,square,green,1,ObjectShape.SQUARE,ObjectColor.GREEN,278.4,0.9,42.9,3.8,0.23,22.54,0,"[robot] offset dx=0.0 dy=-7.5 mm phantom shape detected in mat centre, despite object being at m3, parallel to x and y axis - gripper orientation was correct though"
+2026-11-20T16:07:41,pos_m4_green_square,Test_2,1,square,green,1,ObjectShape.SQUARE,ObjectColor.GREEN,278.4,0.9,42.9,3.8,0.33,29.35,0,[robot] offset dx=0.0 dy=-7.5 mm same as prior - phantom object at mat centre - gripper rotation was correct however
+2026-11-20T16:08:39,pos_centre_green_circle,Test_2,1,circle,green,0,,,,,,,0.12,0.45,0,not detected
+2026-11-20T16:09:00,pos_m1_green_circle,Test_2,1,circle,green,0,,,,,,,0.27,0.63,0,not detected
+2026-11-20T16:09:17,pos_m2_green_circle,Test_2,1,circle,green,0,,,,,,,0.2,0.51,0,not detected
+2026-11-20T16:09:30,pos_m3_green_circle,Test_2,1,circle,green,0,,,,,,,1.32,2.77,0,not detected
+2026-11-20T16:09:44,pos_m4_green_circle,Test_2,1,circle,green,0,,,,,,,0.28,0.67,0,not detected
+2026-11-20T16:09:59,pos_centre_blue_square,Test_2,1,square,blue,1,ObjectShape.SQUARE,ObjectColor.BLUE,281.5,2.6,42.9,3.8,0.25,22.29,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:10:32,pos_m1_blue_square,Test_2,1,square,blue,1,ObjectShape.SQUARE,ObjectColor.BLUE,279.7,-74.9,42.9,3.8,0.22,24.12,1,[robot] offset dx=0.0 dy=-7.5 mm slight centre offset - no slip occured
+2026-11-20T16:11:10,pos_m2_blue_square,Test_2,1,square,blue,1,ObjectShape.SQUARE,ObjectColor.BLUE,203.4,3.9,42.3,3.8,0.22,25.06,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:11:43,pos_m3_blue_square,Test_2,1,square,blue,1,ObjectShape.SQUARE,ObjectColor.BLUE,284.4,78.8,43.0,3.8,0.27,21.44,0,[robot] offset dx=0.0 dy=-7.5 mm gripper rotation and position slightly incorrect
+2026-11-20T16:12:22,pos_m4_blue_square,Test_2,1,square,blue,1,ObjectShape.SQUARE,ObjectColor.BLUE,348.6,-4.2,43.5,3.8,0.5,23.23,0,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:12:54,pos_centre_blue_circle,Test_2,1,circle,blue,1,ObjectShape.CIRCLE,ObjectColor.BLUE,277.2,-0.2,42.9,3.8,0.33,24.01,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:13:26,pos_m1_blue_circle,Test_2,1,circle,blue,1,ObjectShape.CIRCLE,ObjectColor.BLUE,274.2,-78.8,42.8,3.8,0.29,24.61,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:14:03,pos_m2_blue_circle,Test_2,1,circle,blue,1,ObjectShape.CIRCLE,ObjectColor.BLUE,198.7,4.1,42.3,3.8,0.25,28.19,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:14:41,pos_m3_blue_circle,Test_2,1,circle,blue,1,ObjectShape.CIRCLE,ObjectColor.BLUE,284.7,73.4,43.0,3.8,0.19,22.72,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:15:11,pos_m4_blue_circle,Test_2,1,circle,blue,1,ObjectShape.CIRCLE,ObjectColor.BLUE,356.8,-6.9,43.6,3.8,0.23,25.22,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:22:07,pos_centre_green_square_local,Test_2,1,square,green,1,ObjectShape.SQUARE,ObjectColor.GREEN,278.2,-0.2,42.9,3.8,0.13,41.88,0,"[local] offset dx=0.0 dy=-7.5 mm | local: GREEN SQUARE 39.4x40.4 mm ok hit, slight offset"
+2026-11-20T16:23:17,pos_m1_green_square_local,Test_2,1,square,green,1,ObjectShape.SQUARE,ObjectColor.GREEN,275.3,-75.1,42.8,3.8,0.11,23.9,0,[local] offset dx=0.0 dy=-7.5 mm | local: GREEN SQUARE 41.5x42.7 mm ok slight offset - slip
+2026-11-20T16:23:55,pos_m2_green_square_local,Test_2,1,square,green,1,ObjectShape.SQUARE,ObjectColor.GREEN,200.8,7.3,42.3,-176.2,0.24,25.41,1,[local] offset dx=0.0 dy=-7.5 mm | local: GREEN SQUARE 40.9x40.1 mm ok
+2026-11-20T16:25:25,pos_m3_green_square_local,Test_2,1,square,green,1,ObjectShape.SQUARE,ObjectColor.GREEN,278.9,73.4,43.0,-176.2,0.14,25.95,0,"[local] offset dx=0.0 dy=-7.5 mm | local: GREEN SQUARE 40.4x43.5 mm ok identified, slip"
+2026-11-20T16:26:14,pos_m4_green_square_local,Test_2,1,square,green,1,ObjectShape.SQUARE,ObjectColor.GREEN,355.8,-3.5,43.6,-176.2,0.16,27.39,1,[local] offset dx=0.0 dy=-7.5 mm | local: GREEN SQUARE 42.2x41.6 mm ok
+2026-11-20T16:26:50,pos_centre_green_circle_local,Test_2,1,circle,green,1,ObjectShape.CIRCLE,ObjectColor.GREEN,278.7,-2.3,42.9,3.8,0.31,37.14,1,[local] offset dx=0.0 dy=-7.5 mm | local: GREEN CIRCLE 39.3x38.4 mm ok
+2026-11-20T16:32:56,pos_m1_green_circle_local,Test_2,1,circle,green,1,ObjectShape.CIRCLE,ObjectColor.GREEN,276.0,-71.9,42.9,3.8,0.1,24.05,1,[local] offset dx=0.0 dy=-7.5 mm | local: GREEN CIRCLE 37.6x37.6 mm ok
+2026-11-20T16:33:29,pos_m2_green_circle_local,Test_2,1,circle,green,1,ObjectShape.CIRCLE,ObjectColor.GREEN,203.9,6.9,42.3,3.8,0.11,25.45,1,[local] offset dx=0.0 dy=-7.5 mm | local: GREEN CIRCLE 39.3x39.3 mm ok
+2026-11-20T16:34:09,pos_m3_green_circle_local,Test_2,1,circle,green,1,ObjectShape.CIRCLE,ObjectColor.GREEN,278.8,85.8,43.0,3.8,0.33,22.71,1,[local] offset dx=0.0 dy=-7.5 mm | local: GREEN CIRCLE 38.1x40.4 mm ok
+2026-11-20T16:34:44,pos_m4_green_circle_local,Test_2,1,circle,green,1,ObjectShape.CIRCLE,ObjectColor.GREEN,352.7,-11.5,43.5,3.8,0.11,23.97,1,[local] offset dx=0.0 dy=-7.5 mm | local: GREEN CIRCLE 40.9x38.4 mm ok
+2026-11-20T16:40:01,sq_aligned,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,280.6,-2.7,42.9,3.8,0.25,22.55,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:40:29,sq_aligned,Test_2,2,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,275.0,3.5,42.9,3.8,0.23,22.63,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:40:55,sq_aligned,Test_2,3,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,280.1,-2.1,42.9,3.8,0.37,23.18,0,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:41:24,sq_aligned,Test_2,4,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,269.7,-9.3,42.8,3.8,0.2,22.78,1,[robot] offset dx=0.0 dy=-7.5 mm y
+2026-11-20T16:42:11,sq_aligned,Test_2,5,square,red,0,,,,,,,0.38,0.9,0,not detected
+2026-11-20T16:42:29,sq_45,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,277.1,-1.4,42.9,3.8,0.48,22.97,0,[robot] offset dx=0.0 dy=-7.5 mm grippers towards m1
+2026-11-20T16:43:01,sq_45,Test_2,2,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,257.2,15.5,42.7,3.8,0.21,31.83,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-20T16:43:42,sq_45,Test_2,3,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,291.7,-18.6,43.0,3.8,0.19,23.56,1,"[robot] offset dx=0.0 dy=-7.5 mm slight bias towards m2, not impacting grip however"
+2026-11-20T16:44:23,sq_45,Test_2,4,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,290.8,12.2,43.0,3.8,0.78,24.17,1,"[robot] offset dx=0.0 dy=-7.5 mm larger offset towards m1, however did not impact pick"
+2026-11-20T16:45:15,sq_45,Test_2,5,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,280.2,0.2,42.9,3.8,0.45,24.11,1,"[robot] offset dx=0.0 dy=-7.5 mm again, offset towards m1, not degrading pick performance"
+2026-11-20T16:47:42,sq_aligned,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,276.6,-0.8,42.9,3.8,0.3,22.58,1,"[robot] offset dx=0.0 dy=-7.5 mm slight offset towards m1 m2 side - slight lean on piece when picked up, but not enough to cause slip"
+2026-11-20T16:50:07,sq_dy4,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,277.7,-0.8,42.9,3.8,0.29,25.98,1,"[robot] offset dx=0.0 dy=-4.0 mm better central position of gripper, still maybe 0.5mm off centre"
+2026-11-20T16:50:54,sq_dy4,Test_2,2,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,272.1,-7.1,42.9,3.8,0.21,25.02,1,[robot] offset dx=0.0 dy=-4.0 mm same as before
+2026-11-20T16:51:27,sq_dy4,Test_2,3,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,287.5,4.6,43.0,3.8,0.19,22.47,1,[robot] offset dx=0.0 dy=-4.0 mm same as before
+2026-11-20T16:51:59,sq_dy4,Test_2,4,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,271.1,10.1,42.9,3.8,0.39,23.71,1,[robot] offset dx=0.0 dy=-4.0 mm same as before
+2026-11-20T16:52:31,sq_dy4,Test_2,5,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,299.6,11.2,43.1,3.8,0.24,28.01,1,[robot] offset dx=0.0 dy=-4.0 mm same as before
+2026-11-20T16:54:36,pos_m1_red_square_dy4,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,273.2,-74.0,42.8,3.8,0.28,23.88,1,[robot] offset dx=0.0 dy=-4.0 mm
+2026-11-20T16:55:11,pos_m2_red_square_dy4,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,198.8,6.5,42.3,3.8,0.26,35.47,1,[robot] offset dx=0.0 dy=-4.0 mm
+2026-11-20T16:56:00,pos_m3_red_square_dy4,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,281.8,74.2,43.0,3.8,0.37,22.69,1,"[robot] offset dx=0.0 dy=-4.0 mm slight offset towards m1 m2 cuased lean when object was lifted, but did not slip"
+2026-11-20T16:57:41,pos_m4_red_square_dy4,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,355.6,-5.7,43.5,3.8,0.34,26.56,1,[robot] offset dx=0.0 dy=-4.0 mm slight offset towards m1 m2 - caused lean - did not slip
+2026-11-20T16:58:37,sq_45_dy4,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,277.0,-4.9,42.9,3.8,0.38,25.91,1,"[robot] offset dx=0.0 dy=-4.0 mm still minor offset towards m1, not enough to cause lean or slip with object"
+2026-11-20T16:59:27,sq_45_dy4,Test_2,2,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,275.9,-2.5,42.9,3.8,0.37,23.79,1,[robot] offset dx=0.0 dy=-4.0 mm same as before - bias towards m1
+2026-11-20T17:00:06,sq_45_dy4,Test_2,3,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,276.1,1.0,42.9,3.8,0.22,56.24,1,"[robot] offset dx=0.0 dy=-4.0 mm same as prior - bias to m1, neglegible"

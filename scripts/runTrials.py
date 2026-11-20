@@ -197,7 +197,7 @@ def main():
     ap.add_argument("--height-offset", type=float, default=-0.0055)
     ap.add_argument("--speed", type=int, default=100)
     ap.add_argument("--dx", type=float, default=0.0)
-    ap.add_argument("--dy", type=float, default=-7.5)
+    ap.add_argument("--dy", type=float, default=-4)
     ap.add_argument("--perception", choices=["robot", "local"], default="robot",
                     help="robot: Niryo onboard detection; local: detection on this Mac with the size filter")
     ap.add_argument("--size-tol", type=float, default=0.20, help="local only: +/- fraction on piece size")

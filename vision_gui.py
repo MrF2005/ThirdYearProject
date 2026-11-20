@@ -42,7 +42,13 @@ pieces of different colours stay separate. Same detector as runTrials.py --perce
 against the expected piece size, and touching same-colour pieces split by a watershed. Rejected
 blobs are drawn grey with the reason.
 
-Browser keys: 1-7 views, Space pause, S snapshot, R record, G grid, P pick colour. Ctrl+C here to stop.
+Axes (A, or the Axes box next to Grid): x/y axes on every view, origin at the top-left, x to
+the right, y down. Camera-based views are in camera pixels (each half of Split has its own
+axes); the Workspace view (crop and mask) is in mm from the workspace's top-left corner when
+the crop scale is known, crop pixels otherwise. The footer shows the cursor in the same units.
+Drawn in the browser, in a margin around the image, so snapshots and recordings stay clean.
+
+Browser keys: 1-7 views, Space pause, S snapshot, R record, G grid, A axes, P pick colour. Ctrl+C here to stop.
 Outputs go to data/gui/.
 """
 import argparse
@@ -130,6 +136,13 @@ def label(img, text, org, scale=0.55, color=(255, 255, 255), thick=1):
     if x1 > x0 and y1 > y0:
         img[y0:y1, x0:x1] = (img[y0:y1, x0:x1] * 0.35).astype(img.dtype)
     cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, thick, cv2.LINE_AA)
+
+
+
+def axis_panel(x0, w, h, unit="px", per_px=1.0):
+    """One panel of a view for the browser's x/y axes: left edge and size in view pixels, the unit,
+    and how many units one view pixel is."""
+    return {"x0": int(x0), "w": int(w), "h": int(h), "unit": unit, "per_px": float(per_px)}
 
 
 # ---------------------------------------------------------------------------------- sources
@@ -553,6 +566,10 @@ class VisionApp:
             out = cv2.cvtColor(e, cv2.COLOR_GRAY2BGR)
         else:
             out = img.copy()
+        if "panels" not in meta:      # render_workspace sets its own (mm on the crop)
+            oh, ow = out.shape[:2]
+            meta["panels"] = [axis_panel(0, w, h), axis_panel(w, w, h)] if v == "split" else [axis_panel(0, ow, oh)]
+        meta.update(out_w=int(out.shape[1]), out_h=int(out.shape[0]))
         self.view_meta = meta
         return out
 
@@ -562,6 +579,7 @@ class VisionApp:
             out = np.full((H, 960, 3), 24, np.uint8)
             label(out, "Workspace not found: all 4 markers must be visible (see Markers view)",
                   (20, H // 2), 0.6, (180, 180, 180))
+            meta["panels"] = []
             return out
         ch, cw = crop.shape[:2]
         k = H / ch
@@ -614,6 +632,11 @@ class VisionApp:
         label(m, f"{s['color']} mask{'s' if s['color'] == 'ALL' else ''} (what local detection sees)",
               (8, 22), 0.5, (0, 220, 255))
         meta.update(crop_w=W, crop_h=H)
+        if self.mm_per_px:            # view px -> crop px (ch / H) -> mm
+            unit, per = "mm", self.mm_per_px * ch / H
+        else:
+            unit, per = "crop px", ch / H
+        meta["panels"] = [axis_panel(0, W, H, unit, per), axis_panel(W + 4, W, H, unit, per)]
         return cv2.hconcat([big, np.full((H, 4, 3), 40, np.uint8), m])
 
     # ---- actions (called from the browser)
@@ -1011,6 +1034,7 @@ main{display:grid;grid-template-columns:1fr 370px;min-height:0}
 #img,#ovl{display:block}
 #ovl{position:absolute;left:0;top:0;cursor:crosshair}
 #ovl.pick{cursor:copy}
+#axc{position:absolute;pointer-events:none;display:none}
 #banner{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:#2a2110;border:1px solid #6b5220;color:#f3c875;
   padding:5px 12px;border-radius:6px;font-size:12px;display:none;z-index:5}
 #nosignal{position:absolute;color:var(--mute);text-align:center}
@@ -1079,12 +1103,13 @@ footer b{color:var(--text);font-weight:500}
       <button class="tab" data-view="split">Split<kbd>7</kbd></button>
       <span class="spacer"></span>
       <label class="check" style="margin:0 6px"><input type="checkbox" id="gridChk">Grid <kbd style="font:10px var(--mono);color:var(--mute)">G</kbd></label>
+      <label class="check" style="margin:0 6px" title="x/y axes on every view: camera pixels, or mm on the Workspace view (A)"><input type="checkbox" id="axesChk">Axes <kbd style="font:10px var(--mono);color:var(--mute)">A</kbd></label>
       <button class="btn small" id="pickBtn" title="Click a pixel to set a custom HSV range around its colour (P)">Pick colour</button>
     </div>
     <div id="stage">
       <div id="banner"></div>
       <div id="nosignal">Waiting for frames...</div>
-      <div id="wrap" style="display:none"><canvas id="img"></canvas><canvas id="ovl"></canvas></div>
+      <div id="wrap" style="display:none"><canvas id="img"></canvas><canvas id="ovl"></canvas><canvas id="axc"></canvas></div>
     </div>
   </section>
 
@@ -1232,6 +1257,7 @@ footer b{color:var(--text);font-weight:500}
   <span>view fps <b id="fCli">-</b></span>
   <span class="spacer"></span>
   <span>xy <b id="fXY">-</b></span>
+  <span id="fAxWrap" style="display:none">axes <b id="fAx">-</b></span>
   <span id="fRelWrap" style="display:none">rel <b id="fRel">-</b></span>
   <span>RGB <b id="fRGB">-</b></span>
   <span>HSV <b id="fHSV">-</b></span>
@@ -1241,11 +1267,11 @@ footer b{color:var(--text);font-weight:500}
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-const img = $("img"), ovl = $("ovl"), ctx = img.getContext("2d", {willReadFrequently: true}), octx = ovl.getContext("2d");
+const img = $("img"), ovl = $("ovl"), axc = $("axc"), ctx = img.getContext("2d", {willReadFrequently: true}), octx = ovl.getContext("2d");
 let S = null;            // last /state
 let settings = null;     // last known server settings
 let since = 0, imgW = 0, imgH = 0, scale = 1, cliFrames = 0, cliFps = 0;
-let mouse = null, pickMode = false, grid = false;
+let mouse = null, pickMode = false, grid = false, axes = false;
 const lastEdit = new Map();
 
 const fmt = (v, d = 1) => (v === null || v === undefined || Number.isNaN(v)) ? "-" : Number(v).toFixed(d);
@@ -1273,12 +1299,14 @@ function flash(msg) {
 }
 
 /* ---------------- frames ---------------- */
+const AXM = {l: 46, t: 20, r: 12, b: 18};     // screen px kept around the image for the axes
 function fit() {
   if (!imgW) return;
-  const st = $("stage"), pad = 16;
-  scale = Math.min((st.clientWidth - pad) / imgW, (st.clientHeight - pad) / imgH);
+  const st = $("stage"), pad = 16, m = axes ? AXM : {l: 0, t: 0, r: 0, b: 0};
+  scale = Math.min((st.clientWidth - pad - m.l - m.r) / imgW, (st.clientHeight - pad - m.t - m.b) / imgH);
   scale = Math.max(0.1, Math.min(scale, 3));
   for (const c of [img, ovl]) { c.style.width = (imgW * scale) + "px"; c.style.height = (imgH * scale) + "px"; }
+  $("wrap").style.transform = `translate(${(m.l - m.r) / 2}px, ${(m.t - m.b) / 2}px)`;
 }
 window.addEventListener("resize", () => { fit(); drawOverlay(); });
 
@@ -1314,6 +1342,7 @@ function drawOverlay() {
       octx.beginPath(); octx.moveTo(0, imgH * i / n); octx.lineTo(imgW, imgH * i / n); octx.stroke();
     }
   }
+  drawAxes();
   if (mouse) {
     octx.strokeStyle = pickMode ? "rgba(255,200,60,.9)" : "rgba(255,255,255,.55)"; octx.lineWidth = lw;
     octx.setLineDash([4 * lw, 4 * lw]);
@@ -1322,6 +1351,62 @@ function drawOverlay() {
     octx.setLineDash([]);
     if (pickMode) { octx.strokeRect(mouse.x - 2, mouse.y - 2, 5, 5); }
   }
+}
+function axisPanels() {
+  const vm = S && S.view_meta;
+  if (vm && Array.isArray(vm.panels) && vm.out_w === imgW && vm.out_h === imgH) return vm.panels;
+  return [{x0: 0, w: imgW, h: imgH, unit: "px", per_px: 1}];   // view metadata not caught up yet
+}
+function niceStep(raw) {          // 1, 2 or 5 times a power of ten
+  const p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
+}
+function drawAxes() {
+  if (!axes || !imgW) { axc.style.display = "none"; return; }
+  const dpr = window.devicePixelRatio || 1, cw = imgW * scale + AXM.l + AXM.r, ch = imgH * scale + AXM.t + AXM.b;
+  Object.assign(axc.style, {display: "block", left: -AXM.l + "px", top: -AXM.t + "px", width: cw + "px", height: ch + "px"});
+  const bw = Math.round(cw * dpr), bh = Math.round(ch * dpr);
+  if (axc.width !== bw || axc.height !== bh) { axc.width = bw; axc.height = bh; }
+  const g = axc.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, cw, ch);
+  g.translate(AXM.l, AXM.t);                  // (0, 0) = the image's top-left corner, units = screen px
+  g.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+  g.strokeStyle = g.fillStyle = "rgb(255,214,90)"; g.lineWidth = 1;
+  const panels = axisPanels().filter(p => p.w > 0 && p.h > 0 && p.per_px > 0);
+  panels.forEach((p, idx) => {
+    const first = idx === 0, last = idx === panels.length - 1;
+    const step = niceStep(45 * p.per_px / scale), half = step / 2;     // labels at least 45 screen px apart
+    const dec = step >= 1 ? 0 : Math.ceil(-Math.log10(step) - 1e-9);
+    const maxX = p.w * p.per_px, maxY = p.h * p.per_px;
+    const sx = (v) => (p.x0 + v / p.per_px) * scale, sy = (v) => v / p.per_px * scale;
+    const x0 = p.x0 * scale, x1 = (p.x0 + p.w) * scale, h = p.h * scale;
+    g.beginPath();
+    g.moveTo(x0, -0.5); g.lineTo(x1, -0.5);                 // x axis along the top
+    g.moveTo(x0 - 0.5, 0); g.lineTo(x0 - 0.5, h);           // y axis down the left
+    for (let i = 1; i * half < maxX; i++) { const x = Math.round(sx(i * half)) + 0.5; g.moveTo(x, -0.5); g.lineTo(x, i % 2 ? -3.5 : -6.5); }
+    const dir = first ? -1 : 1;     // y ticks point into the margin, or into the image for a second panel
+    for (let i = 1; i * half < maxY; i++) { const y = Math.round(sy(i * half)) + 0.5; g.moveTo(x0 - 0.5, y); g.lineTo(x0 - 0.5 + dir * (i % 2 ? 3 : 6), y); }
+    g.stroke();
+    g.textAlign = "center"; g.textBaseline = "bottom";
+    const xEnd = x1 - (last ? 34 : 22);                     // room for "x ->" or the next panel's 0
+    for (let i = first ? 1 : 0; i * step < maxX; i++) {
+      const x = sx(i * step);
+      if (x > xEnd) break;
+      g.fillText((i * step).toFixed(dec), x, -8);
+    }
+    if (last) { g.textAlign = "right"; g.fillText("x →", x1, -8); }
+    if (first) {                    // y is the same for every panel, so it is labelled once
+      g.textAlign = "right"; g.textBaseline = "middle";
+      for (let i = 0; i * step < maxY; i++) {
+        const y = sy(i * step);
+        if (y > h - 8) break;
+        g.fillText((i * step).toFixed(dec), -8, y);
+      }
+      g.textBaseline = "top"; g.fillText("y ↓", -8, h + 3);
+      g.textAlign = "left"; g.textBaseline = "bottom"; g.fillText(p.unit, -AXM.l + 2, -8);
+    }
+  });
 }
 function rgb2hsv(r, g, b) {   // OpenCV scale: H 0-179, S 0-255, V 0-255
   const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
@@ -1352,6 +1437,12 @@ function readPixel() {
   if (vm && vm.view === "workspace" && vm.crop_w && mouse.x < vm.crop_w) {
     $("fRelWrap").style.display = ""; $("fRel").textContent = fmt(mouse.x / vm.crop_w, 3) + "," + fmt(mouse.y / vm.crop_h, 3);
   } else $("fRelWrap").style.display = "none";
+  const pan = axes && axisPanels().find(p => mouse.x >= p.x0 && mouse.x < p.x0 + p.w && mouse.y < p.h);
+  if (pan) {
+    const whole = pan.unit === "px", d = whole ? 0 : 1, off = whole ? 0 : 0.5;   // px: pixel index; mm: pixel centre
+    $("fAxWrap").style.display = "";
+    $("fAx").textContent = `${fmt((mouse.x - pan.x0 + off) * pan.per_px, d)},${fmt((mouse.y + off) * pan.per_px, d)} ${pan.unit}`;
+  } else $("fAxWrap").style.display = "none";
 }
 ovl.addEventListener("mousemove", (e) => {
   const rc = ovl.getBoundingClientRect();
@@ -1378,6 +1469,14 @@ ovl.addEventListener("click", () => {
 function togglePick(on) { pickMode = on === undefined ? !pickMode : on; ovl.classList.toggle("pick", pickMode); $("pickBtn").classList.toggle("on", pickMode); drawOverlay(); }
 $("pickBtn").onclick = () => togglePick();
 $("gridChk").onchange = (e) => { grid = e.target.checked; drawOverlay(); };
+try { axes = localStorage.getItem("nedvision.axes") === "1"; } catch (e) {}     // remembered between reloads
+$("axesChk").checked = axes;
+$("axesChk").onchange = (e) => {
+  axes = e.target.checked;
+  try { localStorage.setItem("nedvision.axes", axes ? "1" : "0"); } catch (err) {}
+  if (!axes) $("fAxWrap").style.display = "none";
+  fit(); drawOverlay(); readPixel();
+};
 
 /* ---------------- controls bound to settings ---------------- */
 const bound = [...document.querySelectorAll("[data-k]")];
@@ -1470,6 +1569,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "s" || e.key === "S") $("snapBtn").onclick();
   else if (e.key === "r" || e.key === "R") $("recBtn").onclick();
   else if (e.key === "g" || e.key === "G") { $("gridChk").checked = !grid; $("gridChk").onchange({target: $("gridChk")}); }
+  else if (e.key === "a" || e.key === "A") { $("axesChk").checked = !axes; $("axesChk").onchange({target: $("axesChk")}); }
   else if (e.key === "p" || e.key === "P") togglePick();
   else if (e.key === "Escape") togglePick(false);
 });
