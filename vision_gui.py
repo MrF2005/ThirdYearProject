@@ -11,6 +11,7 @@ Usage:
     python3 vision_gui.py --demo                       # no robot: replays ned2_test_output/raw.png
     python3 vision_gui.py --image data/frames          # no robot: replays an image or a folder
     python3 vision_gui.py --allow-move                 # adds 'Go to observation pose' (the arm moves)
+    python3 vision_gui.py --image data/gui/snap_x/raw.png --mm-per-px 0.85   # replay with the size filter
 
 Layers used:
     perception/vision.py   image processing for the live view (degrade, recover, markers, mask, shapes)
@@ -24,10 +25,22 @@ Sharing the robot: the Ned2 serves one connection at a time.
   scripts (runTrials, recalibrate, diagnose) all connect through it, and the GUI can be closed
   or restarted without dropping the robot.
   Without the server: this GUI holds the connection itself and shares it with the scripts.
-Either way: one controlling script at a time, the live view pauses while the arm moves, and
-the GUI's move button is disabled while a script is in control.
+Either way: one controlling script at a time, and the GUI's move button is disabled while a
+script is in control.
+
+Live view during motion: frames come from the robot's ROS bridge (ws://<host>:9090, topic
+/niryo_robot_vision/compressed_video_stream), which keeps streaming while the arm moves. If
+the bridge can't be reached, frames come over TCP instead and pause during moves. The Robot
+panel shows which ('frames via'). Use --stream tcp to force TCP.
 Software degradation and recovery change only what this GUI's local pipeline sees. The robot's
 own detection (Robot detect, runTrials.py) still uses the robot's own camera image.
+
+Local detection (Workspace view): colour 'ALL' (default) finds red, green and blue pieces at
+once with the tuned HSV values (perception/vision.py HSV_TUNED), one mask per colour, so touching
+pieces of different colours stay separate. Same detector as runTrials.py --perception local
+(vision.detect_objects): shape from a vote of extent, circle fill and circularity, a size filter
+against the expected piece size, and touching same-colour pieces split by a watershed. Rejected
+blobs are drawn grey with the reason.
 
 Browser keys: 1-7 views, Space pause, S snapshot, R record, G grid, P pick colour. Ctrl+C here to stop.
 Outputs go to data/gui/.
@@ -54,6 +67,8 @@ from pyniryo import NiryoRobot, ObjectColor, ObjectShape
 from execution.connection import RobotBroker, broker_available, connect
 from perception import Perception
 from perception import vision as V
+from perception.local_detector import CROP_SHORT_PX, PIECE_SIZE_MM, load_piece_sizes
+from perception.camera_stream import RosCameraStream
 
 OUT_DIR = Path("data/gui")
 VIEWS = ["camera", "processed", "markers", "workspace", "mask", "edges", "split"]
@@ -67,8 +82,10 @@ DEFAULT_SETTINGS = {
     "rec_grayworld": False, "rec_retinex": False, "rec_clahe": False, "rec_clahe_clip": 2.0,
     "rec_gamma": 1.0,
     # colour threshold and local detection
-    "color": "RED", "hsv_min": [15, 80, 75], "hsv_max": [170, 255, 255], "invert_hue": True,
+    # colour "ALL" = red, green and blue at once (tuned HSV); a single colour uses the sliders
+    "color": "ALL", "hsv_min": [15, 80, 75], "hsv_max": [160, 255, 255], "invert_hue": True,
     "morph": 5, "min_area": 150, "ignore_corners": True,
+    "niryo_presets": False, "size_filter": True, "size_tol": 0.20, "split_touching": True,
     # edges
     "canny_lo": 50, "canny_hi": 150,
 }
@@ -77,6 +94,7 @@ LIMITS = {
     "deg_shadow_pos": (0.0, 1.0), "deg_shadow_soft": (1, 300), "deg_blur": (0, 31),
     "deg_noise": (0, 100), "rec_clahe_clip": (0.5, 10.0), "rec_gamma": (0.2, 3.0),
     "morph": (0, 31), "min_area": (0, 20000), "canny_lo": (0, 500), "canny_hi": (0, 500),
+    "size_tol": (0.0, 1.0),
 }
 
 
@@ -116,6 +134,27 @@ def label(img, text, org, scale=0.55, color=(255, 255, 255), thick=1):
 
 # ---------------------------------------------------------------------------------- sources
 
+
+def robot_blob(crop, rd, max_gap_px=12):
+    """Contour on the crop that matches the robot's detection: a blob in the robot's reported
+    colour that contains (or lies within max_gap_px of) the robot's workspace-relative point."""
+    colour = str(rd.get("color", "")).upper()
+    preset = V.HSV_TUNED.get(colour) or V.HSV_PRESETS.get(colour)
+    if crop is None or preset is None:
+        return None
+    lo, hi, inv = preset
+    mask = V.hsv_mask(crop, lo, hi, inv, 5)
+    contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2]
+    ch, cw = crop.shape[:2]
+    pt = (float(rd["rel"][0] * cw), float(rd["rel"][1] * ch))
+    best, best_d = None, -max_gap_px
+    for c in contours:
+        d = cv2.pointPolygonTest(c, pt, True)   # >0 inside, <0 distance outside
+        if d >= best_d:
+            best, best_d = c, d
+    return best
+
+
 class ImageSource:
     """Replays an image (or a folder of images) as if it were the camera."""
     is_robot = False
@@ -146,8 +185,21 @@ class RobotSource:
     def __init__(self, host):
         self.host = host
         self.label = f"robot {host}"
+        self.stream = None          # RosCameraStream, set in main() unless --stream tcp
+        self.last_id = 0
 
     def grab(self, app):
+        st = self.stream
+        if st is not None and st.is_live():
+            jpeg, fid = st.wait_frame(self.last_id, timeout=1.0)
+            if jpeg is not None:
+                self.last_id = fid
+                app.robot_info["frames"] = "ROS bridge (live while moving)"
+                app.ensure_robot_async()     # TCP side for status and detection, never blocks frames
+                img = V.decode_jpeg(jpeg)
+                if img is not None:
+                    return img
+        app.robot_info["frames"] = "TCP (pauses while moving)"
         robot = app.ensure_robot()
         with app.lock:
             raw = robot.get_img_compressed()
@@ -174,6 +226,8 @@ class VisionApp:
         self.robot_info = {"connected": False, "host": source.host}
         self.intrinsics = None
         self.ratio = args.ratio or 1.0
+        self.mm_per_px = args.mm_per_px      # crop scale for the size filter (read from the robot)
+        self.piece_sizes = load_piece_sizes()  # configs/piece_sizes.json from calibrate_sizes.py
 
         self.cond = threading.Condition()
         self.jpeg, self.frame_id = None, 0
@@ -187,6 +241,7 @@ class VisionApp:
         self.last_saved = None
         self.busy = None
         self.script = None
+        self._connecting = False
 
     # ---- utilities
     def log(self, msg):
@@ -220,7 +275,7 @@ class VisionApp:
                         v = bool(v)
                     elif k == "view" and v not in VIEWS:
                         continue
-                    elif k == "color" and v not in list(V.HSV_PRESETS) + ["CUSTOM"]:
+                    elif k == "color" and v not in list(V.HSV_PRESETS) + ["ALL", "CUSTOM"]:
                         continue
                     elif k == "workspace":
                         v = str(v)[:30]
@@ -268,6 +323,22 @@ class VisionApp:
         self.poll_status()
         return robot
 
+    def ensure_robot_async(self):
+        """Connect the TCP side in the background, so a slow connect never stalls the live view."""
+        if self.robot is not None or self._connecting or time.time() < self.next_connect:
+            return
+        self._connecting = True
+
+        def run():
+            try:
+                self.ensure_robot()
+            except Exception:
+                pass
+            finally:
+                self._connecting = False
+
+        threading.Thread(target=run, daemon=True).start()
+
     def drop_robot(self, reason):
         if self.robot is not None:
             self.log(f"Robot connection lost: {reason}")
@@ -298,6 +369,21 @@ class VisionApp:
             self.log(f"Workspace {ws}: ratio {robot_ratio:.3f}")
         except Exception as e:
             self.log(f"Could not read workspace ratio: {e}")
+            return
+        if self.args.mm_per_px:
+            return
+        try:
+            # Same measurement as LocalPerception: robot coordinates of the crop corners.
+            with self.lock:
+                rel = lambda x, y: self.robot.get_target_pose_from_rel(ws, 0.0, x, y, 0.0)
+                p00, p10, p01 = rel(0.0, 0.0), rel(1.0, 0.0), rel(0.0, 1.0)
+            dist = lambda a, b: math.hypot(a.x - b.x, a.y - b.y)
+            short_mm = min(dist(p00, p10), dist(p00, p01)) * 1000.0
+            self.mm_per_px = short_mm / CROP_SHORT_PX
+            self.robot_info["mm_per_px"] = self.mm_per_px
+            self.log(f"Workspace {ws}: short side {short_mm:.1f} mm, {self.mm_per_px:.3f} mm/px (size filter on)")
+        except Exception as e:
+            self.log(f"Could not measure mm/px ({e}): size filter off")
 
     def poll_status(self):
         robot = self.robot
@@ -378,7 +464,7 @@ class VisionApp:
         img = V.recover(V.degrade(cam, s, self.rng), s)
         ordered, cands = V.find_workspace(img, self.ratio)
         crop = V.warp_workspace(img, ordered, self.ratio)
-        crop_mask, dets = V.detect_local(crop, s) if crop is not None else (None, [])
+        crop_mask, dets = self.detect(crop, s) if crop is not None else (None, [])
         view = self.render(s, cam, img, ordered, cands, crop, crop_mask, dets)
         ok, buf = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
@@ -404,6 +490,25 @@ class VisionApp:
                 self.jpeg = buf.tobytes()
             self.frame_id += 1
             self.cond.notify_all()
+
+    def hsv_table(self, s):
+        """{colour: (hsv_min, hsv_max, invert)} for the current colour setting."""
+        if s["color"] == "ALL":
+            src = V.HSV_PRESETS if s["niryo_presets"] else V.HSV_TUNED
+            return {c: src[c] for c in V.DETECT_COLOURS}
+        return {s["color"]: (s["hsv_min"], s["hsv_max"], s["invert_hue"])}
+
+    def expected_mm(self, colour, shape):
+        return self.piece_sizes.get(f"{colour}_{shape}", PIECE_SIZE_MM.get(shape, 38.5))
+
+    def detect(self, crop, s):
+        """Local detection on the crop (vision.detect_objects, as runTrials.py --perception local)."""
+        masks, dets = V.detect_objects(
+            crop, self.hsv_table(s), mm_per_px=self.mm_per_px if s["size_filter"] else None,
+            expected_mm=self.expected_mm, tolerance=s["size_tol"], morph=s["morph"],
+            min_area_px=s["min_area"], ignore_corners=s["ignore_corners"], split=s["split_touching"])
+        mask = V.combined_mask_bgr(masks) if len(masks) > 1 else next(iter(masks.values()))
+        return mask, dets
 
     # ---- views
     def render(self, s, cam, img, ordered, cands, crop, crop_mask, dets):
@@ -434,13 +539,15 @@ class VisionApp:
         elif v == "workspace":
             out = self.render_workspace(s, crop, crop_mask, dets, meta)
         elif v == "mask":
-            mask = V.hsv_mask(img, s["hsv_min"], s["hsv_max"], s["invert_hue"], s["morph"])
-            out = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+            masks = {c: V.hsv_mask(img, lo, hi, inv, s["morph"]) for c, (lo, hi, inv) in self.hsv_table(s).items()}
+            out = V.combined_mask_bgr(masks) if len(masks) > 1 else \
+                cv2.cvtColor(next(iter(masks.values())), cv2.COLOR_GRAY2BGR)
+            frac = float(np.mean(np.any(np.stack([m > 0 for m in masks.values()]), axis=0)))
             if ordered:
                 cv2.polylines(out, [np.array([m.get_center() for m in ordered], np.int32)], True,
                               (0, 200, 255), 2, cv2.LINE_AA)
-            label(out, f"{s['color']} mask: {100 * float((mask > 0).mean()):.1f}% of frame "
-                       f"(yellow outline = workspace)", (10, 24), 0.55, (0, 220, 255))
+            label(out, f"{s['color']} mask: {100 * frac:.1f}% of frame (yellow outline = workspace)",
+                  (10, 24), 0.55, (0, 220, 255))
         elif v == "edges":
             e = cv2.Canny(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), int(s["canny_lo"]), int(s["canny_hi"]))
             out = cv2.cvtColor(e, cv2.COLOR_GRAY2BGR)
@@ -463,21 +570,49 @@ class VisionApp:
         for q in (0.25, 0.5, 0.75):
             cv2.line(big, (int(W * q), 0), (int(W * q), H), (90, 90, 90), 1)
             cv2.line(big, (0, int(H * q)), (W, int(H * q)), (90, 90, 90), 1)
-        for d in dets:
-            cv2.drawContours(big, [(d["contour"] * k).astype(np.int32)], -1, (255, 160, 0), 2)
+        for d in sorted(dets, key=lambda d: d["ok"]):          # rejected first, so accepted draw on top
+            cnt = (d["contour"] * k).astype(np.int32)
             p = (int(d["centre_px"][0] * k), int(d["centre_px"][1] * k))
-            cv2.drawMarker(big, p, (255, 0, 255), cv2.MARKER_CROSS, 16, 2)
-            a = math.radians(d["angle_deg"])
-            cv2.arrowedLine(big, p, (int(p[0] + 30 * math.cos(a)), int(p[1] + 30 * math.sin(a))), (0, 0, 255), 2)
-            label(big, f"#{d['id']} {d['shape']}", (p[0] + 10, p[1] - 10), 0.5, (255, 220, 120))
+            if not d["ok"]:
+                cv2.drawContours(big, [cnt], -1, (150, 150, 150), 1, cv2.LINE_AA)
+                label(big, f"x {d['color'].lower()} {d['reason'].split(' (')[0]}", (p[0] - 30, p[1] + 4),
+                      0.4, (190, 190, 190))
+                continue
+            col = V.DRAW_BGR.get(d["color"], (255, 160, 0))
+            cv2.drawContours(big, [cnt], -1, col, 3, cv2.LINE_AA)
+            cv2.drawMarker(big, p, (255, 255, 255), cv2.MARKER_CROSS, 14, 2)
+            if d["shape"] == "SQUARE":    # orientation only means something for squares
+                a = math.radians(d["angle_deg"])
+                cv2.arrowedLine(big, p, (int(p[0] + 26 * math.cos(a)), int(p[1] + 26 * math.sin(a))), (255, 255, 255), 1)
+            bx, by, bw, bh = cv2.boundingRect(cnt)     # labels above and below the piece
+            x0 = max(4, min(bx, W - 170))
+            label(big, f"#{d['id']} {d['color']} {d['shape']} {d['votes']}/3", (x0, max(14, by - 7)), 0.42, col)
+            size = f"{d['w_mm']:.0f}x{d['h_mm']:.0f} mm" if "w_mm" in d else f"{d['w_px']:.0f}x{d['h_px']:.0f} px"
+            label(big, size + (" (split)" if d.get("split") else ""), (x0, min(H - 24, by + bh + 15)), 0.4,
+                  (230, 230, 230))
         rd = self.robot_detection
         if rd and rd.get("found") and rd.get("rel") and time.time() - rd["time"] < 20:
             p = (int(rd["rel"][0] * W), int(rd["rel"][1] * H))
-            cv2.drawMarker(big, p, (0, 255, 0), cv2.MARKER_TILTED_CROSS, 24, 2)
-            label(big, f"robot: {rd['color']} {rd['shape']}", (p[0] + 12, p[1] + 22), 0.5, (120, 255, 120))
-        label(big, f"workspace crop {cw}x{ch}, ratio {self.ratio:.3f}", (8, H - 10), 0.45, (220, 220, 220))
-        m = cv2.cvtColor(cv2.resize(crop_mask, (W, H), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
-        label(m, f"{s['color']} mask (what local detection sees)", (8, 22), 0.5, (0, 220, 255))
+            blob = robot_blob(crop, rd)
+            if blob is not None:
+                # Outline the blob the robot picked (found locally in the robot's reported colour).
+                cv2.drawContours(big, [(blob * k).astype(np.int32)], -1, (0, 255, 0), 3, cv2.LINE_AA)
+                (_, _), (bw, bh), _ = cv2.minAreaRect(blob)
+                txt = f"robot: {rd['color']} {rd['shape']}  {bw:.0f}x{bh:.0f} px"
+            else:
+                # No matching local blob (local HSV differs from the robot's): fall back to a cross.
+                cv2.drawMarker(big, p, (0, 255, 0), cv2.MARKER_TILTED_CROSS, 24, 2)
+                txt = f"robot: {rd['color']} {rd['shape']} (no local outline)"
+            label(big, txt, (p[0] + 12, p[1] + 22), 0.5, (120, 255, 120))
+        n_ok = sum(1 for d in dets if d["ok"])
+        scale = f", {self.mm_per_px:.3f} mm/px" if self.mm_per_px and s["size_filter"] else ", size filter off"
+        label(big, f"crop {cw}x{ch}, ratio {self.ratio:.3f}{scale}  |  {n_ok} object(s), "
+                   f"{len(dets) - n_ok} rejected", (8, H - 10), 0.45, (220, 220, 220))
+        m = cv2.resize(crop_mask, (W, H), interpolation=cv2.INTER_NEAREST)
+        if m.ndim == 2:
+            m = cv2.cvtColor(m, cv2.COLOR_GRAY2BGR)
+        label(m, f"{s['color']} mask{'s' if s['color'] == 'ALL' else ''} (what local detection sees)",
+              (8, 22), 0.5, (0, 220, 255))
         meta.update(crop_w=W, crop_h=H)
         return cv2.hconcat([big, np.full((H, 4, 3), 40, np.uint8), m])
 
@@ -579,7 +714,8 @@ class VisionApp:
                 cv2.imwrite(str(d / f"{key}.png"), last[key])
         stats.pop("hist", None)
         info = {"time": datetime.now().isoformat(timespec="seconds"), "source": self.source.label,
-                "workspace_ratio": self.ratio, "settings": last["settings"], "stats": stats,
+                "workspace_ratio": self.ratio, "mm_per_px": self.mm_per_px, "settings": last["settings"],
+                "stats": stats,
                 "robot": self.robot_info, "last_robot_detection": self.robot_detection}
         (d / "info.json").write_text(json.dumps(jsonable(info), indent=2))
         self.last_saved = str(d)
@@ -676,7 +812,8 @@ class VisionApp:
             "robot": self.robot_info, "ratio": self.ratio, "robot_detection": self.robot_detection,
             "repeat": self.repeat, "recording": str(self.record_path) if self.recorder else None,
             "last_saved": self.last_saved, "busy": self.busy, "log": list(self.logs)[-40:],
-            "presets": V.HSV_PRESETS, "has_intrinsics": self.intrinsics is not None,
+            "presets": {**V.HSV_TUNED, "ANY": V.HSV_PRESETS["ANY"]}, "niryo_presets": V.HSV_PRESETS,
+            "mm_per_px": self.mm_per_px, "has_intrinsics": self.intrinsics is not None,
         })
 
 
@@ -773,9 +910,14 @@ def main():
     src.add_argument("--demo", action="store_true", help="replay ned2_test_output/raw.png")
     ap.add_argument("--workspace", default="Test_2")
     ap.add_argument("--ratio", type=float, help="override the workspace ratio (default: read from the robot)")
+    ap.add_argument("--mm-per-px", type=float,
+                    help="crop scale for the size filter (default: measured from the robot; replays have none)")
     ap.add_argument("--port", type=int, default=8008)
     ap.add_argument("--fps", type=float, default=10.0, help="replay speed")
     ap.add_argument("--allow-move", action="store_true", help="enable 'Go to observation pose' (arm moves)")
+    ap.add_argument("--stream", choices=["auto", "tcp"], default="auto",
+                    help="auto: live frames from the ROS bridge (TCP fallback); tcp: TCP frames only")
+    ap.add_argument("--ros-port", type=int, default=9090, help="robot's ROS bridge WebSocket port")
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
 
@@ -784,6 +926,9 @@ def main():
     source = ImageSource(args.image, args.fps) if args.image else RobotSource(args.host)
     app = VisionApp(args, source)
     app.log(f"Source: {source.label}")
+    if source.is_robot and args.stream == "auto":
+        source.stream = RosCameraStream(args.host, args.ros_port, log=app.log)
+        source.stream.start()
     grab_thread = threading.Thread(target=app.grab_loop, daemon=True)
     grab_thread.start()
     threading.Thread(target=app.status_loop, daemon=True).start()
@@ -810,6 +955,8 @@ def main():
         print("\nStopping...")
     finally:
         app.stop.set()
+        if getattr(source, "stream", None) is not None:
+            source.stream.stop()
         grab_thread.join(timeout=3)   # let the frame thread leave OpenCV before exit, or the process aborts
         if broker is not None:
             broker.stop()
@@ -980,7 +1127,7 @@ footer b{color:var(--text);font-weight:500}
       <summary>Colour threshold</summary>
       <div class="body">
         <div class="row">
-          <select id="colorSel"><option>RED</option><option>GREEN</option><option>BLUE</option><option>ANY</option><option>CUSTOM</option></select>
+          <select id="colorSel" title="ALL = red, green and blue at once"><option>ALL</option><option>RED</option><option>GREEN</option><option>BLUE</option><option>ANY</option><option>CUSTOM</option></select>
           <label class="check" style="margin:0"><input type="checkbox" data-k="invert_hue">Invert hue (red wraps)</label>
         </div>
         <div class="hsvgrid">
@@ -996,15 +1143,23 @@ footer b{color:var(--text);font-weight:500}
           <div class="ctl"><label>Min area (crop px) <b></b></label><input type="range" min="0" max="3000" step="10" data-k="min_area"></div>
         </div>
         <label class="check"><input type="checkbox" data-k="ignore_corners">Ignore blobs in the marker corners</label>
-        <div class="note">Presets are pyniryo's <code>ColorHSV</code> values (OpenCV scale: H 0-179, S and V 0-255).</div>
+        <label class="check"><input type="checkbox" data-k="niryo_presets">Use Niryo's original presets (instead of the tuned values)</label>
+        <div class="note">Presets are the tuned values in <code>vision.HSV_TUNED</code> (or pyniryo's <code>ColorHSV</code> with the box above). OpenCV scale: H 0-179, S and V 0-255. <b>ALL</b> runs red, green and blue together with fixed presets, so the sliders only apply to a single colour.</div>
       </div>
     </details>
 
     <details open>
       <summary>Local detections <span class="badge pill" id="detBadge">0</span></summary>
       <div class="body">
-        <table><thead><tr><th>#</th><th>shape</th><th>x_rel</th><th>y_rel</th><th>area</th><th>angle</th></tr></thead><tbody id="detBody"></tbody></table>
-        <div class="note">On the workspace crop, using the threshold above. An approximation of the Niryo pipeline, not the robot's exact code. Positions are 0-1 across the crop, like <code>detect_object()</code>.</div>
+        <div class="hsvgrid">
+          <div class="ctl"><label>Size tolerance (+/-) <b></b></label><input type="range" min="0" max="0.6" step="0.01" data-k="size_tol"></div>
+          <div>
+            <label class="check" style="margin:2px 0"><input type="checkbox" data-k="size_filter">Size filter (needs mm/px)</label>
+            <label class="check" style="margin:2px 0"><input type="checkbox" data-k="split_touching">Split touching pieces</label>
+          </div>
+        </div>
+        <table><thead><tr><th>#</th><th>colour</th><th>shape</th><th>votes</th><th>x_rel</th><th>y_rel</th><th>size</th></tr></thead><tbody id="detBody"></tbody></table>
+        <div class="note">Same detector as <code>runTrials.py --perception local</code>. Shape = majority vote of extent, circle fill and circularity (votes = how many agree). Grey rows were rejected, with the reason. Positions are 0-1 across the crop, like <code>detect_object()</code>.</div>
       </div>
     </details>
 
@@ -1265,8 +1420,8 @@ function syncControls(force) {
 }
 $("colorSel").onchange = (e) => {
   const c = e.target.value; markEdited(["color", "hsv_min", "hsv_max", "invert_hue"]);
-  if (c === "CUSTOM" || !S) { setSetting({color: c}); return; }
-  const [mn, mx, inv] = S.presets[c];
+  if (c === "CUSTOM" || c === "ALL" || !S) { setSetting({color: c}); return; }
+  const [mn, mx, inv] = ((settings && settings.niryo_presets) ? S.niryo_presets : S.presets)[c];
   setSetting({color: c, hsv_min: mn, hsv_max: mx, invert_hue: inv}); syncControls(true);
 };
 for (const t of document.querySelectorAll(".tab")) t.onclick = () => setView(t.dataset.view);
@@ -1362,12 +1517,14 @@ function render() {
   if (robotOnly) {
     kv($("robotKv"), [
       ["host", esc(rb.host || "-")],
+      ["frames via", rb.frames ? (rb.frames.startsWith("ROS") ? ok(esc(rb.frames)) : warnTxt(esc(rb.frames))) : "-"],
       ["calibration", rb.calibration_needed === undefined ? "-" : rb.calibration_needed ? bad("NEEDED") : ok("ok")],
       ["tool", esc(rb.tool || "-")],
       ["learning mode", rb.learning_mode === undefined ? "-" : rb.learning_mode ? warnTxt("on") : "off"],
       ["motor errors", rb.motor_errors ? bad("yes") : rb.motor_errors === false ? "none" : "-"],
       ["Pi temp", rb.rpi_temperature !== undefined ? fmt(rb.rpi_temperature, 0) + " C" : "-"],
       ["stream b/c/s", rb.camera_params ? rb.camera_params.map(v => fmt(v, 2)).join(" / ") : "-"],
+      ["crop scale", S.mm_per_px ? fmt(S.mm_per_px, 3) + " mm/px" : warnTxt("unknown (size filter off)")],
       ["status", S.busy ? warnTxt(esc(S.busy)) : rb.connected ? "idle" : bad(esc((rb.error || "not connected").slice(0, 60)))],
     ]);
     const ws = rb.workspaces || [];
@@ -1375,7 +1532,8 @@ function render() {
     const want = (ws.includes(settings.workspace) ? ws : [settings.workspace, ...ws]);
     if (cur !== want.join("|")) { sel.innerHTML = want.map(w => `<option>${esc(w)}</option>`).join(""); sel.value = settings.workspace; }
   } else {
-    kv($("robotKv"), [["mode", "replaying frames"], ["robot features", "disabled"]]);
+    kv($("robotKv"), [["mode", "replaying frames"], ["robot features", "disabled"],
+                      ["crop scale", S.mm_per_px ? fmt(S.mm_per_px, 3) + " mm/px" : "unknown (use --mm-per-px)"]]);
     $("wsSelect").innerHTML = `<option>${esc(settings.workspace)}</option>`;
   }
   const rd = S.robot_detection;
@@ -1383,7 +1541,7 @@ function render() {
     const age = Math.round(Date.now() / 1000 - rd.time);
     $("rdResult").innerHTML = `<div class="result">${rd.found
       ? `<div class="big">${esc(rd.color)} ${esc(rd.shape)}</div>x ${fmt(rd.x_mm)} mm, y ${fmt(rd.y_mm)} mm, z ${fmt(rd.z_mm)} mm, yaw ${fmt(rd.yaw_deg)}&deg;<br>`
-        + (rd.rel ? `workspace rel ${fmt(rd.rel[0], 3)}, ${fmt(rd.rel[1], 3)} (green X in Workspace view)<br>` : "")
+        + (rd.rel ? `workspace rel ${fmt(rd.rel[0], 3)}, ${fmt(rd.rel[1], 3)} (green outline in Workspace view)<br>` : "")
       : `<div class="big" style="color:var(--bad)">Nothing found</div>`}
       <span style="color:var(--mute)">filter ${esc(rd.filter)}, ${fmt(rd.detect_s, 2)} s, ${age} s ago</span></div>`;
   }
@@ -1415,9 +1573,14 @@ function render() {
   $("markBadge").innerHTML = st.workspace_ok ? ok("workspace ok") : bad(`markers ${st.markers_found ?? 0}`);
   // detections
   const dets = st.detections || [];
-  $("detBadge").textContent = dets.length;
-  $("detBody").innerHTML = dets.length ? dets.map(d => `<tr><td>${d.id}</td><td>${esc(d.shape)}</td><td>${fmt(d.x_rel, 3)}</td><td>${fmt(d.y_rel, 3)}</td><td>${fmt(d.area_px, 0)}</td><td>${fmt(d.angle_deg, 0)}</td></tr>`).join("")
-    : `<tr><td colspan="6" style="text-align:center;color:var(--mute)">${st.workspace_ok ? "nothing above min area" : "no workspace crop"}</td></tr>`;
+  const nOk = dets.filter(d => d.ok).length;
+  $("detBadge").textContent = nOk + (dets.length > nOk ? ` (+${dets.length - nOk} rejected)` : "");
+  const sz = d => d.w_mm !== undefined ? `${fmt(d.w_mm, 0)}x${fmt(d.h_mm, 0)} mm` : `${fmt(d.w_px, 0)}x${fmt(d.h_px, 0)} px`;
+  const sw = {RED: "#ff5a5a", GREEN: "#5fe35f", BLUE: "#3c9bff"};
+  $("detBody").innerHTML = dets.length ? dets.map(d => d.ok
+      ? `<tr><td>${d.id}</td><td style="color:${sw[d.color] || "inherit"}">${esc(d.color)}</td><td>${esc(d.shape)}</td><td>${d.votes}/3</td><td>${fmt(d.x_rel, 3)}</td><td>${fmt(d.y_rel, 3)}</td><td>${sz(d)}</td></tr>`
+      : `<tr style="color:var(--mute)"><td>-</td><td>${esc(d.color)}</td><td colspan="5" style="text-align:left">${esc(d.reason)}</td></tr>`).join("")
+    : `<tr><td colspan="7" style="text-align:center;color:var(--mute)">${st.workspace_ok ? "nothing above min area" : "no workspace crop"}</td></tr>`;
   // undistort only with intrinsics
   $("undistRow").style.opacity = S.has_intrinsics ? 1 : 0.4;
   $("undistRow").querySelector("input").disabled = !S.has_intrinsics;

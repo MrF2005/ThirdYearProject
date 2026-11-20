@@ -1,4 +1,14 @@
-"""Runner: wires the three layers together and logs results.csv."""
+"""Runner: wires the three layers together and logs results.csv.
+
+Fixed target (one object type for every trial):
+    python3 scripts/runTrials.py --trials 10 --condition baseline --shape square --color red --speed 50
+
+Interactive scene (-i): set up a scene with several pieces, then type the target before each trial,
+e.g. "red square", "blue circle", "green" (any shape), "circle" (any colour) or "any".
+Enter repeats the last target, q quits. Works with --perception robot or local.
+    python3 scripts/runTrials.py -i --condition scene_5pieces --speed 50
+    python3 scripts/runTrials.py -i --condition scene_5pieces --speed 50 --perception local
+"""
 import argparse
 import csv
 import time
@@ -16,14 +26,62 @@ sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
 from execution.connection import connect
-from perception import Perception
+from perception import Perception, LocalPerception
 from task_logic import TaskLogic
 from execution import Executor, record_pose, ensure_ready
 
 RESULTS_FILE = Path("results.csv")
+UNLIMITED = 10 ** 6
 FIELDS = ["timestamp", "condition", "workspace", "trial", "shape_filter", "color_filter",
           "found", "found_shape", "found_color", "est_x_mm", "est_y_mm", "est_z_mm",
           "est_yaw_deg", "detect_s", "total_s", "success", "notes"]
+
+
+COLOURS = ("red", "green", "blue")
+SHAPES = ("square", "circle")
+
+
+def parse_target(text):
+    """'blue circle' -> ("circle", ["blue"]); 'red' -> ("any", ["red"]); 'any' -> ("any", ["any"]).
+
+    Word order does not matter and plurals are fine ('squares'). Returns None if a word is not a
+    colour or shape, or if it names two colours or two shapes.
+    """
+    colour, shape = None, None
+    for word in text.lower().replace(",", " ").split():
+        w = word.rstrip("s") if word.rstrip("s") in SHAPES else word
+        if w in COLOURS:
+            if colour not in (None, w):
+                return None
+            colour = w
+        elif w in SHAPES:
+            if shape not in (None, w):
+                return None
+            shape = w
+        elif w not in ("any", "the", "a"):
+            return None
+    return (shape or "any", [colour or "any"])
+
+
+def target_label(shape, colour):
+    """('square', 'red') -> 'red square'; ('any', 'green') -> 'green'; ('any', 'any') -> 'any'."""
+    return " ".join(w for w in (colour, shape) if w != "any") or "any"
+
+
+def ask_target(last):
+    """Prompt for the next target. Returns (shape, colours, text), or None to quit."""
+    hint = f"Enter = {last[2]}, " if last else ""
+    while True:
+        a = input(f"Target, e.g. 'red square', 'blue circle', 'green', 'any' ({hint}q = quit): ").strip()
+        if a.lower() == "q":
+            return None
+        if not a and last:
+            return last
+        t = parse_target(a) if a else None
+        if t:
+            shape, colours = t
+            return shape, colours, target_label(shape, colours[0])
+        print("  Not understood. Use a colour (red, green, blue) and/or a shape (square, circle), or 'any'.")
 
 
 def ask_success():
@@ -33,9 +91,21 @@ def ask_success():
             return {"y": 1, "n": 0, "s": ""}[a]
 
 
+def matches(det, shape, colours):
+    """Did the detection match what was asked for? ('any' matches everything.)"""
+    got_shape = str(det.shape).split(".")[-1].lower()
+    got_colour = str(det.color).split(".")[-1].lower()
+    return (shape == "any" or got_shape == shape) and (colours[0] == "any" or got_colour == colours[0])
+
+
 def run(robot, args):
     ensure_ready(robot, args.workspace)
-    perception = Perception(robot, args.workspace, args.shape, args.color, args.height_offset)
+    if args.perception == "local":
+        perception = LocalPerception(robot, args.workspace, args.shape, args.color, args.height_offset,
+                                     tolerance=args.size_tol)
+        print(perception.describe())
+    else:
+        perception = Perception(robot, args.workspace, args.shape, args.color, args.height_offset)
     logic = TaskLogic(args.dx, args.dy)
     execution = Executor(robot, args.speed)
 
@@ -44,13 +114,25 @@ def run(robot, args):
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         if new_file:
             writer.writeheader()
-        for i in range(1, args.trials + 1):
-            print(f"\n--- Trial {i}/{args.trials} ({args.condition}) ---")
-            if input("Place one object in the workspace, then Enter (q to quit): ").strip().lower() == "q":
-                break
+        target = None
+        i = 0
+        while i < args.trials:
+            i += 1
+            total = "" if args.interactive and args.trials == UNLIMITED else f"/{args.trials}"
+            print(f"\n--- Trial {i}{total} ({args.condition}) ---")
+            if args.interactive:
+                target = ask_target(target)
+                if target is None:
+                    break
+                shape, colours = target[0], target[1]
+                perception.set_target(shape, colours)
+            else:
+                if input("Place one object in the workspace, then Enter (q to quit): ").strip().lower() == "q":
+                    break
+                shape, colours = args.shape, args.color
             row = {"timestamp": datetime.now().isoformat(timespec="seconds"),
                    "condition": args.condition, "workspace": args.workspace, "trial": i,
-                   "shape_filter": args.shape, "color_filter": "+".join(args.color),
+                   "shape_filter": shape, "color_filter": "+".join(colours),
                    "found": 0, "success": "", "notes": ""}
             t_start = time.time()
             try:
@@ -60,15 +142,18 @@ def run(robot, args):
                 row["found"] = int(det.found)
                 plan = logic.decide(det)               # task logic
                 if plan is None:
-                    print("  No object detected.")
-                    row["success"], row["notes"] = 0, "not detected"
+                    print("  No object detected." + (f" ({det.note})" if det.note else ""))
+                    row["success"], row["notes"] = 0, ("not detected " + det.note).strip()
                 else:
                     row.update(found_shape=det.shape, found_color=det.color,
                                est_x_mm=round(det.x * 1000, 1), est_y_mm=round(det.y * 1000, 1),
                                est_z_mm=round(det.z * 1000, 1), est_yaw_deg=round(det.yaw * 57.29578, 1),
-                               notes=plan.note)
+                               notes=(f"[{args.perception}] " + plan.note + (" | " + det.note if det.note else "")).strip())
                     print(f"  Detected {det.color} {det.shape} at "
                           f"({row['est_x_mm']}, {row['est_y_mm']}, {row['est_z_mm']}) mm")
+                    if args.interactive and not matches(det, shape, colours):
+                        print(f"  WARNING: asked for {colours[0]} {shape}, detected {det.color} {det.shape}")
+                        row["notes"] += " | WRONG PIECE"
                     execution.pick_and_place(plan)     # execution
                     execution.go_to_observation()
                     row["success"] = ask_success()
@@ -90,6 +175,12 @@ def run(robot, args):
     if rows:
         ok = sum(int(r["success"]) for r in rows)
         print(f"Condition '{args.condition}': {ok}/{len(rows)} successful ({100*ok/len(rows):.0f}%)")
+        if args.interactive:   # also per target, across every run of this condition
+            by_target = {}
+            for r in rows:
+                by_target.setdefault(target_label(r["shape_filter"], r["color_filter"]), []).append(int(r["success"]))
+            for t, v in sorted(by_target.items()):
+                print(f"  {t:14s} {sum(v)}/{len(v)}")
 
 
 def main():
@@ -97,15 +188,26 @@ def main():
     ap.add_argument("--host", default="10.30.18.12")
     ap.add_argument("--workspace", default="Test_2")
     ap.add_argument("--record", choices=["observation", "place"])
-    ap.add_argument("--trials", type=int, default=10)
-    ap.add_argument("--condition", default="baseline")
+    ap.add_argument("-i", "--interactive", action="store_true",
+                    help="scene mode: type the target ('red square', 'blue circle', ...) before each trial")
+    ap.add_argument("--trials", type=int, help="number of trials (default 10; unlimited with -i, q to stop)")
+    ap.add_argument("--condition", help="label in results.csv (default 'baseline', or 'scene' with -i)")
     ap.add_argument("--shape", default="any", choices=["any", "square", "circle"])
     ap.add_argument("--color", nargs="+", default=["any"], choices=["any", "red", "green", "blue"])
-    ap.add_argument("--height-offset", type=float, default=-0.006)
+    ap.add_argument("--height-offset", type=float, default=-0.0055)
     ap.add_argument("--speed", type=int, default=100)
     ap.add_argument("--dx", type=float, default=0.0)
     ap.add_argument("--dy", type=float, default=-7.5)
+    ap.add_argument("--perception", choices=["robot", "local"], default="robot",
+                    help="robot: Niryo onboard detection; local: detection on this Mac with the size filter")
+    ap.add_argument("--size-tol", type=float, default=0.20, help="local only: +/- fraction on piece size")
     args = ap.parse_args()
+    if args.trials is None:
+        args.trials = UNLIMITED if args.interactive else 10
+    if args.condition is None:
+        args.condition = "scene" if args.interactive else "baseline"
+    if args.interactive and (args.shape != "any" or args.color != ["any"]):
+        print("Note: --shape/--color are ignored with -i; you type the target before each trial.")
     robot = connect(args.host)
     try:
         record_pose(robot, args.record) if args.record else run(robot, args)

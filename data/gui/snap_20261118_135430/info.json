@@ -1,0 +1,114 @@
+{
+  "time": "2026-11-18T13:54:30",
+  "source": "robot 10.30.18.12",
+  "workspace_ratio": 1.0136154890060425,
+  "settings": {
+    "view": "workspace",
+    "paused": false,
+    "undistort": false,
+    "workspace": "Test_2",
+    "deg_brightness": 1.0,
+    "deg_shadow": 0.0,
+    "deg_shadow_angle": 30,
+    "deg_shadow_pos": 0.5,
+    "deg_shadow_soft": 40,
+    "deg_blur": 0,
+    "deg_noise": 0,
+    "rec_grayworld": false,
+    "rec_retinex": false,
+    "rec_clahe": false,
+    "rec_clahe_clip": 2.0,
+    "rec_gamma": 1.0,
+    "color": "RED",
+    "hsv_min": [
+      15,
+      80,
+      75
+    ],
+    "hsv_max": [
+      170,
+      255,
+      255
+    ],
+    "invert_hue": true,
+    "morph": 5,
+    "min_area": 150,
+    "ignore_corners": true,
+    "canny_lo": 50,
+    "canny_hi": 150
+  },
+  "stats": {
+    "brightness": 132.49497395833333,
+    "mean_rgb": [
+      126.55693033854166,
+      136.41227213541666,
+      128.01050455729165
+    ],
+    "green_cast": 1.071718165296636,
+    "width": 640,
+    "height": 480,
+    "view_w": 978,
+    "view_h": 480,
+    "fps": 19.260847926094907,
+    "grab_ms": 34.96503829956055,
+    "proc_ms": 15.774250030517578,
+    "brightness_raw": 132.49497395833333,
+    "markers_found": 4,
+    "workspace_ok": true,
+    "detections": [
+      {
+        "id": 1,
+        "shape": "SQUARE",
+        "x_rel": 0.27214748318371634,
+        "y_rel": 0.7486577834179355,
+        "area_px": 1970.0,
+        "angle_deg": -71.56505584716797,
+        "circularity": 0.7217936916037663,
+        "w_px": 46.80170440673828,
+        "h_px": 45.53679656982422
+      }
+    ]
+  },
+  "robot": {
+    "connected": true,
+    "host": "10.30.18.12",
+    "frames": "ROS bridge (live while moving)",
+    "error": "",
+    "workspaces": [
+      "",
+      "567",
+      "789",
+      "Matt",
+      "Test_1",
+      "Test_2",
+      "a_workspace",
+      "base plate",
+      "base_plate",
+      "grabngo",
+      "workspace_1",
+      "workspace_trial"
+    ],
+    "intrinsics": {
+      "fx": 508.069,
+      "fy": 506.445,
+      "cx": 332.821,
+      "cy": 242.984
+    },
+    "calibration_needed": false,
+    "rpi_temperature": 51.0,
+    "hw_error": "''",
+    "motor_errors": false,
+    "learning_mode": false,
+    "tool": "GRIPPER_2",
+    "status_time": 1795010067.916817,
+    "ratio": 1.0136154890060425
+  },
+  "last_robot_detection": {
+    "time": 1795008655.330443,
+    "found": false,
+    "filter": "ANY/RED",
+    "detect_s": 0.1,
+    "workspace": "Test_2",
+    "height_offset": 0.0
+  }
+}

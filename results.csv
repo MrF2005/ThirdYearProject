@@ -66,3 +66,36 @@ timestamp,condition,workspace,trial,shape_filter,color_filter,found,found_shape,
 2026-11-13T12:05:13,baseline,Test_2,8,square,red,0,,,,,,,0.21,0.54,0,not detected
 2026-11-13T12:05:19,baseline,Test_2,9,square,red,0,,,,,,,0.24,0.58,0,not detected
 2026-11-13T12:05:26,baseline,Test_2,10,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,296.9,-28.7,42.0,-53.3,0.31,17.73,0,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:14:52,baseline,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,228.4,-10.3,41.5,-53.3,0.27,26.02,1,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:15:28,baseline,Test_2,2,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,342.1,-13.7,42.1,-53.3,0.17,19.07,0,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:15:48,baseline,Test_2,3,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,346.8,-14.3,42.1,-53.3,0.21,213.54,0,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:19:22,baseline,Test_2,4,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,350.9,-15.4,42.2,-53.3,0.4,18.92,0,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:19:42,baseline,Test_2,5,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,299.6,51.6,41.4,-53.3,0.17,26.07,0,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:20:11,baseline,Test_2,6,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,213.2,-7.2,41.4,-53.3,0.43,25.3,0,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:20:39,baseline,Test_2,7,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,277.1,-79.4,42.2,-53.3,0.23,22.17,0,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:21:02,baseline,Test_2,8,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,288.7,-13.6,41.8,-53.3,0.2,132.58,0,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:23:19,baseline,Test_2,9,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,277.4,-77.1,42.2,-53.3,0.23,39.36,1,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:24:09,baseline,Test_2,10,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,287.0,-71.7,42.2,-53.3,0.19,29.4,0,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:24:51,baseline,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,288.9,-31.7,42.5,-53.3,0.19,133.77,1,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:27:07,baseline,Test_2,2,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,275.4,-48.6,42.5,-53.3,0.24,22.09,1,offset dx=0.0 dy=-7.5 mm
+2026-11-13T12:39:36,baseline,Test_2,3,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,247.4,-37.3,42.3,-53.3,0.22,4.81,0,"error: Command PICK_FROM_POSE KO : An error occured while executing the last command : Error Code : -3
+Message : Goal has been aborted : Command has been aborted due to a collision or a motor not able to follow the given trajectory"
+2026-11-13T12:39:56,baseline,Test_2,4,square,red,0,,,,,,,,0.38,0,error: Command MOVE_JOINTS KO : An error occured while executing the last command : clear_collision_detected() must be called before attempting a new move command
+2026-11-16T13:46:50,local_test,Test_2,1,square,red,0,,,,,,,0.04,0.38,0,not detected local: no blobs
+2026-11-16T13:47:35,local_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,229.6,-13.1,42.1,164.2,0.13,111.02,1,[local] offset dx=0.0 dy=-7.5 mm | local: RED SQUARE size 36.8x38.0 mm ok
+2026-11-16T13:50:38,local_test,Test_2,1,square,any,1,ObjectShape.SQUARE,ObjectColor.GREEN,338.0,-52.9,43.0,-15.8,0.23,64.83,1,[local] offset dx=0.0 dy=-7.5 mm | local: GREEN SQUARE size 39.3x40.7 mm ok
+2026-11-16T13:52:11,local_test,Test_2,1,square,any,1,ObjectShape.SQUARE,ObjectColor.BLUE,290.4,30.6,42.5,-15.8,0.15,234.89,1,[local] offset dx=0.0 dy=-7.5 mm | local: BLUE SQUARE size 41.5x42.4 mm ok
+2026-11-16T14:03:20,local_test,Test_2,1,any,any,0,,,,,,,0.03,0.42,0,not detected local: BLUE OTHER(5) shape OTHER(5) REJECTED; BLUE OTHER(5) shape OTHER(5) REJECTED green square was present
+2026-11-16T14:06:31,local_size_check,Test_2,1,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,301.2,-15.1,42.7,164.2,0.11,33.9,1,[local] offset dx=0.0 dy=-7.5 mm | local: RED SQUARE size 36.7x36.6 mm ok
+2026-11-16T14:07:10,local_size_check,Test_2,2,any,any,1,ObjectShape.SQUARE,ObjectColor.GREEN,225.6,-7.3,42.1,-15.8,0.12,21.88,1,"[local] offset dx=0.0 dy=-7.5 mm | local: GREEN SQUARE size 41.3x44.2 mm ok correct identification, slipped from gripper"
+2026-11-16T14:07:44,local_size_check,Test_2,3,any,any,1,ObjectShape.CIRCLE,ObjectColor.GREEN,339.9,-38.1,43.0,-15.8,0.12,23.57,1,[local] offset dx=0.0 dy=-7.5 mm | local: GREEN CIRCLE size 40.1x43.4 mm ok
+2026-11-16T14:08:32,local_size_check,Test_2,4,any,any,1,ObjectShape.SQUARE,ObjectColor.BLUE,223.4,-4.8,42.1,-15.8,0.15,22.19,1,[local] offset dx=0.0 dy=-7.5 mm | local: BLUE SQUARE size 45.0x45.1 mm ok
+2026-11-16T14:09:00,local_size_check,Test_2,5,any,any,1,ObjectShape.CIRCLE,ObjectColor.BLUE,278.6,-78.4,42.6,-15.8,0.08,22.21,1,[local] offset dx=0.0 dy=-7.5 mm | local: BLUE CIRCLE size 40.8x40.3 mm ok
+2026-11-18T13:02:19,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,325.0,1.5,43.6,7.0,0.18,35.96,1,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-18T13:04:15,baseline,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,240.5,-9.2,42.7,7.0,0.23,76.06,0,[robot] offset dx=0.0 dy=-7.5 mm
+2026-11-18T13:58:43,clutter_5pieces,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,335.0,0.6,43.7,7.0,0.26,24.99,0,[robot] offset dx=0.0 dy=-7.5 mm quite far off centre from the red square - touched but slipped
+2026-11-18T13:59:23,clutter_5pieces,Test_2,2,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,285.3,21.8,43.2,7.0,0.23,23.99,0,"[robot] offset dx=0.0 dy=-7.5 mm again, touched but slipped"
+2026-11-18T13:59:52,clutter_5pieces,Test_2,3,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,291.0,13.3,43.3,7.0,0.43,27.76,0,[robot] offset dx=0.0 dy=-7.5 mm touched but slipped
+2026-11-18T14:00:34,clutter_5pieces,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,232.7,44.8,42.7,7.0,0.38,23.93,0,[robot] offset dx=0.0 dy=-7.5 mm touched and slipped
+2026-11-18T14:01:03,clutter_5pieces,Test_2,2,square,red,0,,,,,,,0.2,0.59,0,not detected 5 objects on mat
+2026-11-18T14:01:27,clutter_5pieces,Test_2,3,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,327.0,15.0,43.7,7.0,0.17,23.32,0,[robot] offset dx=0.0 dy=-7.5 mm off centre significantly - touched and slipped

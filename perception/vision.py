@@ -26,7 +26,53 @@ HSV_PRESETS = {
     "BLUE": ([90, 50, 85], [125, 255, 255], False),
     "ANY": ([0, 50, 100], [179, 255, 255], False),
 }
+# Tuned for this lab's camera, used by LocalPerception and NedVision. Niryo's presets above are
+# kept unchanged for reference. Freeze after the baseline.
+#
+# 16 Nov 2026: Niryo's GREEN max 85 / BLUE min 90 put the green piece in BLUE (and merged both
+# pieces into one blob), so the green/blue boundary was moved.
+# 18 Nov 2026, re-measured from two NedVision snapshots with all 5 pieces on the mat
+# (data/gui/snap_20261118_135358, snap_20261118_135430), pixels with S > 90 per piece:
+#   green pieces  H median 83-87 (1st-99th percentile 81-99)
+#   blue pieces   H median 104-109 (1st-99th percentile 94-111)
+#   red square    H median 2-7, wrapping (-7..10, i.e. 173-179 and 0-10)
+#   all pieces    S core 130-255, V 124-214
+#   white mat     H 80-92, S median 18-52 depending on the cast, S 99.9th percentile up to 94
+# Changes: green/blue boundary at the midpoint of the medians (H 96/97). S min raised from
+# 50/60 to 100 for green and blue, because with a strong cast the mat reaches S 60-94 and the
+# old GREEN (S >= 60) and Niryo's BLUE (S >= 50) leaked into the whole mat. Red keeps S >= 80
+# (the mat is never red) and its upper hue edge moves to 160 to keep the red square's edges.
+HSV_TUNED = {
+    "RED": ([15, 80, 75], [160, 255, 255], True),
+    "GREEN": ([40, 100, 75], [96, 255, 255], False),
+    "BLUE": ([97, 100, 85], [130, 255, 255], False),
+}
 CORNER_MARGIN = 0.12  # fraction of the crop treated as 'marker corner' by detect_local()
+
+# Shape classification (classify_shape). Each feature compares the blob with an ideal square
+# and an ideal circle; the threshold sits between the measured values of the real pieces.
+# Measured: 18 Nov snapshots (6 squares, 4 circles) and the 18 Nov size calibration
+# (logs/size_calibration.csv session 20261118-140707: 41 square and 40 circle samples, 6 pieces,
+# 5 mat positions):
+#   extent       = area / rotated bounding box area     square 1.0 ideal (0.85-0.97 measured),
+#                                                        circle pi/4 = 0.785 (0.76-0.81)
+#   circle fill  = area / minimum enclosing circle area  square 2/pi = 0.637 (0.66-0.72, snapshots),
+#                                                        circle 1.0 (0.82-0.92, snapshots)
+#   circularity  = 4 pi area / perimeter^2               square pi/4 = 0.785 (0.66-0.80),
+#                                                        circle 1.0 (0.79-0.90)
+# Each feature votes; the majority decides, and the vote count (2/3 or 3/3) is the confidence.
+# Extent separates the calibration samples completely (threshold at the gap midpoint, 0.83).
+# Circularity overlaps (0.79-0.80): at 0.77, 21 of 41 squares voted circle; at 0.80, 3 squares
+# and 4 circles vote the wrong way, so it is the weakest vote. Circle fill was not logged in the
+# first calibration (added since). Unlike counting polygon corners, none of these break when the
+# camera sees a piece's side face (5-6 corners). Freeze after the baseline.
+SHAPE_THRESHOLDS = {"extent": 0.83, "circle_fill": 0.77, "circularity": 0.80}
+MIN_SOLIDITY = 0.88        # area / convex hull area: below this the blob is not one convex piece
+MAX_ASPECT = 1.35          # long side / short side of the rotated box (pieces measure up to ~1.15)
+DETECT_COLOURS = ("RED", "GREEN", "BLUE")
+# BGR drawing colours for each detection colour
+DRAW_BGR = {"RED": (70, 70, 255), "GREEN": (90, 230, 90), "BLUE": (255, 150, 40),
+            "ANY": (0, 220, 255), "CUSTOM": (255, 120, 255)}
 
 
 def decode_jpeg(raw):
@@ -164,6 +210,11 @@ def hsv_mask(img, hsv_min, hsv_max, invert_hue=False, morph=5):
 
 
 def classify(contour):
+    """Old corner-counting classifier (polygon approximation at 4 % of the perimeter).
+
+    Kept for comparison only: a square seen with its side face often has 5-6 corners and comes
+    out as OTHER(5). classify_shape() is used for detection.
+    """
     area = cv2.contourArea(contour)
     peri = cv2.arcLength(contour, True)
     n = len(cv2.approxPolyDP(contour, 0.04 * peri, True))
@@ -177,35 +228,181 @@ def classify(contour):
     return f"OTHER({n})", circ
 
 
-def detect_local(crop, s, max_objects=10):
-    """Colour threshold + contours on the workspace crop.
+def shape_features(contour):
+    """Geometry of one blob, in crop pixels. See SHAPE_THRESHOLDS for what each feature means."""
+    area = float(cv2.contourArea(contour))
+    peri = float(cv2.arcLength(contour, True))
+    (cx_box, cy_box), (rw, rh), ang = cv2.minAreaRect(contour)
+    (_, _), r = cv2.minEnclosingCircle(contour)
+    hull_area = float(cv2.contourArea(cv2.convexHull(contour)))
+    return {
+        "area_px": area, "w_px": float(rw), "h_px": float(rh), "angle_deg": float(ang),
+        "circularity": 4 * math.pi * area / (peri * peri) if peri > 0 else 0.0,
+        "extent": area / max(rw * rh, 1e-6),
+        "circle_fill": area / max(math.pi * r * r, 1e-6),
+        "solidity": area / max(hull_area, 1e-6),
+        "aspect": max(rw, rh) / max(min(rw, rh), 1e-6),
+        "corners": len(cv2.approxPolyDP(contour, 0.04 * peri, True)) if peri > 0 else 0,
+    }
 
-    An approximation of the Niryo pipeline (same HSV presets), not the robot's exact code.
-    Returns (mask, detections); positions are relative to the crop (0-1), like detect_object().
+
+def classify_shape(f, thresholds=SHAPE_THRESHOLDS):
+    """(shape, votes) from shape_features(): majority vote of three square-vs-circle features.
+
+    Returns ("CIRCLE" or "SQUARE", number of features that agree out of 3), or ("OTHER", 0) if
+    the blob is not one convex, roughly square-proportioned piece (merged pieces, slivers).
     """
-    mask = hsv_mask(crop, s["hsv_min"], s["hsv_max"], s["invert_hue"], s["morph"])
-    contours = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2]
-    h, w = crop.shape[:2]
-    dets = []
-    for c in sorted(contours, key=cv2.contourArea, reverse=True)[:max_objects]:
-        area = cv2.contourArea(c)
-        if area < s["min_area"]:
+    if f["solidity"] < MIN_SOLIDITY or f["aspect"] > MAX_ASPECT:
+        return "OTHER", 0
+    circle_votes = (int(f["extent"] < thresholds["extent"])
+                    + int(f["circle_fill"] >= thresholds["circle_fill"])
+                    + int(f["circularity"] >= thresholds["circularity"]))
+    return ("CIRCLE", circle_votes) if circle_votes >= 2 else ("SQUARE", 3 - circle_votes)
+
+
+def split_touching(blob_mask, expected_area_px=None):
+    """Split a blob of touching same-colour pieces with a distance-transform watershed.
+
+    Only tried when the blob is clearly not one piece: too big for one piece (when the expected
+    area is known), not convex, or too elongated. Returns a list of contours (just the original
+    if it cannot be split).
+    """
+    contours = cv2.findContours(blob_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2]
+    if not contours:
+        return []
+    c = max(contours, key=cv2.contourArea)
+    f = shape_features(c)
+    too_big = expected_area_px is not None and f["area_px"] > 1.6 * expected_area_px
+    if not too_big and f["solidity"] >= MIN_SOLIDITY and f["aspect"] <= MAX_ASPECT:
+        return [c]
+    dist = cv2.distanceTransform(blob_mask, cv2.DIST_L2, 5)
+    # Seeds = the cores of each piece. Raise the level until the cores separate (touching pieces
+    # have one peak each, joined by a narrower neck).
+    for level in (0.5, 0.6, 0.7, 0.8):
+        seeds = (dist > level * dist.max()).astype(np.uint8)
+        n, markers = cv2.connectedComponents(seeds)
+        if n > 2:
             break
-        m = cv2.moments(c)
-        if m["m00"] == 0:
-            continue
-        cx, cy = m["m10"] / m["m00"], m["m01"] / m["m00"]
-        if s.get("ignore_corners", True):
-            # The marker rings sit in the crop corners and can pass a dark-blue threshold.
-            xr, yr = cx / w, cy / h
-            if min(xr, 1 - xr) < CORNER_MARGIN and min(yr, 1 - yr) < CORNER_MARGIN:
-                continue
-        _, (rw, rh), ang = cv2.minAreaRect(c)
-        shape, circ = classify(c)
-        dets.append({"id": len(dets) + 1, "shape": shape, "x_rel": cx / w, "y_rel": cy / h,
-                     "area_px": area, "angle_deg": ang, "circularity": circ, "w_px": rw, "h_px": rh,
-                     "contour": c, "centre_px": (cx, cy)})
-    return mask, dets
+    if n <= 2:              # still one core: cannot split
+        return [c]
+    markers = markers + 1
+    markers[(blob_mask > 0) & (seeds == 0)] = 0      # unknown: let the watershed decide
+    cv2.watershed(cv2.cvtColor(blob_mask, cv2.COLOR_GRAY2BGR), markers)
+    parts = []
+    for label in range(2, n + 1):
+        part = ((markers == label) & (blob_mask > 0)).astype(np.uint8) * 255
+        pcs = cv2.findContours(part, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2]
+        if pcs:
+            parts.append(max(pcs, key=cv2.contourArea))
+    return parts or [c]
+
+
+def detect_objects(crop, hsv_table, mm_per_px=None, expected_mm=None, tolerance=0.20, shape="ANY",
+                   morph=5, min_area_px=150, ignore_corners=True, split=True, max_per_colour=10):
+    """Every coloured piece on the workspace crop, one HSV mask per colour.
+
+    hsv_table:   {"RED": (hsv_min, hsv_max, invert_hue), ...}; masks are separate, so pieces of
+                 different colours stay separate objects even when they touch.
+    mm_per_px:   crop scale. If given, the size filter checks width and height against
+                 expected_mm(colour, shape) +/- tolerance and min_area_px is replaced by a quarter
+                 of a piece's area. If None, only aspect and solidity are checked ('size unchecked').
+    expected_mm: function (colour, shape) -> expected size in mm (default 38.5 for both shapes).
+    shape:       "ANY", "SQUARE" or "CIRCLE": others are kept but marked rejected.
+
+    Returns (masks, detections). Detections include rejected blobs (ok False) with the reason,
+    so a miss can be split into colour, shape and size failures. Accepted ones come first, then
+    largest first; ids number the accepted ones 1, 2, 3...
+    """
+    expected_mm = expected_mm or (lambda colour, shp: 38.5)
+    shape = (shape or "ANY").upper()
+    h, w = crop.shape[:2]
+    piece_px = (38.5 / mm_per_px) if mm_per_px else None
+    exp_area = piece_px * piece_px if piece_px else None
+    min_area = 0.25 * exp_area if exp_area else float(min_area_px)
+    masks, dets = {}, []
+    for colour, (lo, hi, inv) in hsv_table.items():
+        mask = hsv_mask(crop, lo, hi, inv, morph)
+        masks[colour] = mask
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+        order = sorted(range(1, n), key=lambda i: stats[i, cv2.CC_STAT_AREA], reverse=True)
+        for i in order[:max_per_colour]:
+            if stats[i, cv2.CC_STAT_AREA] < min_area:
+                break
+            blob = (labels == i).astype(np.uint8) * 255
+            parts = split_touching(blob, exp_area) if split else \
+                cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2][:1]
+            for c in parts:
+                d = _describe(c, colour, w, h, len(parts) > 1)
+                if d is None or d["area_px"] < min_area:
+                    continue
+                if ignore_corners and min(d["x_rel"], 1 - d["x_rel"]) < CORNER_MARGIN \
+                        and min(d["y_rel"], 1 - d["y_rel"]) < CORNER_MARGIN:
+                    continue    # the marker rings sit in the crop corners and pass dark blue
+                d["ok"], d["reason"] = _judge(d, shape, mm_per_px, expected_mm, tolerance)
+                dets.append(d)
+    dets.sort(key=lambda d: (not d["ok"], -d["area_px"]))
+    k = 0
+    for d in dets:
+        if d["ok"]:
+            k += 1
+            d["id"] = k
+        else:
+            d["id"] = None
+    return masks, dets
+
+
+def _describe(c, colour, w, h, was_split):
+    m = cv2.moments(c)
+    if m["m00"] == 0:
+        return None
+    cx, cy = m["m10"] / m["m00"], m["m01"] / m["m00"]
+    d = shape_features(c)
+    d["shape"], d["votes"] = classify_shape(d)
+    d.update(color=colour, x_rel=cx / w, y_rel=cy / h, split=was_split, contour=c, centre_px=(cx, cy))
+    return d
+
+
+def _judge(d, shape, mm_per_px, expected_mm, tolerance):
+    """(ok, reason) for one described blob."""
+    size = f"{d['w_px']:.0f}x{d['h_px']:.0f} px"
+    if mm_per_px:
+        d["w_mm"], d["h_mm"] = d["w_px"] * mm_per_px, d["h_px"] * mm_per_px
+        size = f"{d['w_mm']:.1f}x{d['h_mm']:.1f} mm"
+    if d["shape"] == "OTHER":
+        why = "not one piece" if d["solidity"] < MIN_SOLIDITY else "too elongated"
+        return False, f"{why} ({size}, solidity {d['solidity']:.2f}, aspect {d['aspect']:.2f})"
+    if shape != "ANY" and d["shape"] != shape:
+        return False, f"shape {d['shape']} ({size})"
+    if mm_per_px:
+        target = expected_mm(d["color"], d["shape"])
+        lo, hi = target * (1 - tolerance), target * (1 + tolerance)
+        if not (lo <= d["w_mm"] <= hi and lo <= d["h_mm"] <= hi):
+            return False, f"size {size} (expected {lo:.1f}-{hi:.1f})"
+        return True, size
+    return True, f"{size}, size unchecked"
+
+
+def combined_mask_bgr(masks):
+    """Colour-coded view of several masks (each pixel drawn in its detection colour)."""
+    any_mask = next(iter(masks.values()), None)
+    if any_mask is None:
+        return None
+    out = np.zeros(any_mask.shape + (3,), np.uint8)
+    for colour, m in masks.items():
+        out[m > 0] = DRAW_BGR.get(colour, (255, 255, 255))
+    return out
+
+
+def detect_local(crop, s, max_objects=10):
+    """Single-threshold detection with the settings dict s (kept for older callers).
+
+    Uses the threshold in s (hsv_min, hsv_max, invert_hue, morph, min_area, ignore_corners)
+    and the new shape classifier. Returns (mask, accepted detections).
+    """
+    table = {s.get("color", "CUSTOM"): (s["hsv_min"], s["hsv_max"], s["invert_hue"])}
+    masks, dets = detect_objects(crop, table, morph=s["morph"], min_area_px=s["min_area"],
+                                 ignore_corners=s.get("ignore_corners", True), max_per_colour=max_objects)
+    return next(iter(masks.values())), [d for d in dets if d["ok"]]
 
 
 def image_stats(img, bins=64):

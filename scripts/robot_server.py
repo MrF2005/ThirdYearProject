@@ -10,6 +10,7 @@ restarted without dropping the robot.
 Usage:
     python3 scripts/robot_server.py                 # robot at 10.30.18.12
     python3 scripts/robot_server.py --host 10.10.10.10
+    python3 scripts/robot_server.py --status-file ~/.ned2_server_status   # used by start_ned2.sh
 
 Rules: any number of viewers (vision_gui.py) plus ONE controlling script at a time.
 Calls run one after another, so the live view pauses while the arm moves.
@@ -65,7 +66,16 @@ class Holder:
 def main():
     ap = argparse.ArgumentParser(description="Share one Ned2 connection between the GUI and scripts")
     ap.add_argument("--host", default="10.30.18.12")
+    ap.add_argument("--status-file", help="write connecting / ready / failed / stopped here, so a "
+                                          "launcher (start_ned2.sh) knows when the robot is connected")
     args = ap.parse_args()
+
+    def status(text):
+        if args.status_file:
+            try:
+                Path(args.status_file).expanduser().write_text(text + "\n")
+            except OSError:
+                pass
 
     holder = Holder(args.host)
     broker = RobotBroker(holder.get, holder.lock, args.host, log=log, on_drop=holder.drop,
@@ -74,15 +84,19 @@ def main():
     try:
         broker.start()
     except OSError as e:
+        status(f"failed: port {BROKER_ADDR[1]} in use")
         sys.exit(f"Port {BROKER_ADDR[1]} is in use ({e}). Is robot_server.py or vision_gui.py already "
                  "running and sharing the robot?")
+    status("connecting")
     try:
         holder.get()
     except Exception as e:
         broker.stop()
+        status(f"failed: {e}")
         sys.exit(f"Could not connect to the robot: {e}\n"
                  "Close Niryo Studio, NedVision and any other script using the robot, then retry.")
     log("Ready. Start vision_gui.py and the scripts in other terminals. Ctrl+C to stop.")
+    status("ready")
     try:
         while True:
             time.sleep(1)
@@ -92,6 +106,7 @@ def main():
     finally:
         broker.stop()
         holder.drop()
+        status("stopped")
         log("Robot connection closed")
 
 

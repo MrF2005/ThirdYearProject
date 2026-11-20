@@ -1,0 +1,74 @@
+{
+  "updated": "2026-11-18T14:44:26",
+  "workspace": "Test_2",
+  "mm_per_px": 0.8281,
+  "sizes": {
+    "RED_SQUARE": {
+      "mean_mm": 37.36,
+      "std_mm": 0.62,
+      "min_mm": 36.43,
+      "max_mm": 38.92,
+      "n": 12,
+      "true_mm": 38.5,
+      "misses": 0,
+      "session_id": "20261118-144426",
+      "lighting": "ceiling lights on, LR blinds open, 14:44"
+    },
+    "GREEN_SQUARE": {
+      "mean_mm": 40.42,
+      "std_mm": 0.89,
+      "min_mm": 39.52,
+      "max_mm": 43.61,
+      "n": 14,
+      "true_mm": 38.5,
+      "misses": 1,
+      "session_id": "20261118-144426",
+      "lighting": "ceiling lights on, LR blinds open, 14:44"
+    },
+    "BLUE_SQUARE": {
+      "mean_mm": 42.01,
+      "std_mm": 2.04,
+      "min_mm": 38.92,
+      "max_mm": 45.31,
+      "n": 15,
+      "true_mm": 38.5,
+      "misses": 4,
+      "session_id": "20261118-144426",
+      "lighting": "ceiling lights on, LR blinds open, 14:44"
+    },
+    "RED_CIRCLE": {
+      "mean_mm": 36.68,
+      "std_mm": 0.56,
+      "min_mm": 35.61,
+      "max_mm": 38.06,
+      "n": 12,
+      "true_mm": 38.5,
+      "misses": 0,
+      "session_id": "20261118-144426",
+      "lighting": "ceiling lights on, LR blinds open, 14:44"
+    },
+    "GREEN_CIRCLE": {
+      "mean_mm": 39.75,
+      "std_mm": 0.82,
+      "min_mm": 38.09,
+      "max_mm": 41.4,
+      "n": 15,
+      "true_mm": 38.5,
+      "misses": 0,
+      "session_id": "20261118-144426",
+      "lighting": "ceiling lights on, LR blinds open, 14:44"
+    },
+    "BLUE_CIRCLE": {
+      "mean_mm": 41.14,
+      "std_mm": 2.18,
+      "min_mm": 38.09,
+      "max_mm": 44.07,
+      "n": 15,
+      "true_mm": 38.5,
+      "misses": 0,
+      "session_id": "20261118-144426",
+      "lighting": "ceiling lights on, LR blinds open, 14:44"
+    }
+  },
+  "note": "Camera-measured piece sizes in clean conditions (scripts/calibrate_sizes.py). Freeze after the baseline; do not recalibrate under degradation."
+}

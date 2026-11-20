@@ -1,0 +1,108 @@
+{
+  "time": "2026-11-18T14:41:50",
+  "source": "robot 10.30.18.12",
+  "workspace_ratio": 1.0124369859695435,
+  "mm_per_px": 0.828061020317382,
+  "settings": {
+    "view": "workspace",
+    "paused": false,
+    "undistort": false,
+    "workspace": "Test_2",
+    "deg_brightness": 1.0,
+    "deg_shadow": 0.0,
+    "deg_shadow_angle": 30,
+    "deg_shadow_pos": 0.5,
+    "deg_shadow_soft": 40,
+    "deg_blur": 0,
+    "deg_noise": 0,
+    "rec_grayworld": false,
+    "rec_retinex": false,
+    "rec_clahe": false,
+    "rec_clahe_clip": 2.0,
+    "rec_gamma": 1.0,
+    "color": "ALL",
+    "hsv_min": [
+      0,
+      50,
+      100
+    ],
+    "hsv_max": [
+      179,
+      255,
+      255
+    ],
+    "invert_hue": false,
+    "morph": 5,
+    "min_area": 150,
+    "ignore_corners": true,
+    "niryo_presets": false,
+    "size_filter": true,
+    "size_tol": 0.2,
+    "split_touching": true,
+    "canny_lo": 50,
+    "canny_hi": 150
+  },
+  "stats": {
+    "brightness": 116.60421223958333,
+    "mean_rgb": [
+      107.76048828125,
+      119.47591471354167,
+      124.94920572916666
+    ],
+    "green_cast": 1.0268237017078765,
+    "width": 640,
+    "height": 480,
+    "view_w": 974,
+    "view_h": 480,
+    "fps": 23.912573346430715,
+    "grab_ms": 57.166099548339844,
+    "proc_ms": 17.45009422302246,
+    "brightness_raw": 116.60421223958333,
+    "markers_found": 4,
+    "workspace_ok": true,
+    "detections": []
+  },
+  "robot": {
+    "connected": true,
+    "host": "10.30.18.12",
+    "frames": "ROS bridge (live while moving)",
+    "error": "",
+    "workspaces": [
+      "",
+      "567",
+      "789",
+      "Matt",
+      "Test_1",
+      "Test_2",
+      "a_workspace",
+      "base plate",
+      "base_plate",
+      "grabngo",
+      "workspace_1",
+      "workspace_trial"
+    ],
+    "intrinsics": {
+      "fx": 508.069,
+      "fy": 506.445,
+      "cx": 332.821,
+      "cy": 242.984
+    },
+    "calibration_needed": false,
+    "rpi_temperature": 52.0,
+    "hw_error": "''",
+    "motor_errors": false,
+    "learning_mode": false,
+    "tool": "GRIPPER_2",
+    "status_time": 1795012908.557821,
+    "ratio": 1.0124369859695435,
+    "mm_per_px": 0.828061020317382
+  },
+  "last_robot_detection": {
+    "time": 1795012760.793359,
+    "found": false,
+    "filter": "ANY/RED",
+    "detect_s": 0.11,
+    "workspace": "Test_2",
+    "height_offset": 0.0
+  }
+}

@@ -104,7 +104,7 @@ def main():
                     help="auto-calibrate even if the robot reports it is calibrated")
     ap.add_argument("--shape", default="square", choices=["any", "square", "circle"])
     ap.add_argument("--color", nargs="+", default=["red"], choices=["any", "red", "green", "blue"])
-    ap.add_argument("--height-offset", type=float, default=-0.006, help="metres (standing correction)")
+    ap.add_argument("--height-offset", type=float, default=-0.0055, help="metres (standing correction)")
     ap.add_argument("--dx", type=float, default=0.0, help="pick offset along robot x, mm")
     ap.add_argument("--dy", type=float, default=-7.5, help="pick offset along robot y, mm (standing correction)")
     ap.add_argument("--speed", type=int, default=50, help="max arm velocity percent")

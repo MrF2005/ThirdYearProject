@@ -12,9 +12,13 @@ class Perception:
     def __init__(self, robot, workspace, shape="any", colors=("any",), height_offset=0.0):
         self.robot = robot
         self.workspace = workspace
+        self.height_offset = height_offset
+        self.set_target(shape, colors)
+
+    def set_target(self, shape="any", colors=("any",)):
+        """What to look for next, e.g. ("circle", ["blue"]). Used between trials in runTrials -i."""
         self.shape = ObjectShape[shape.upper()]
         self.colors = [ObjectColor[c.upper()] for c in colors]  # tried in order
-        self.height_offset = height_offset
 
     def detect(self) -> Detection:
         t0 = time.time()

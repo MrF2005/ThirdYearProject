@@ -1,0 +1,125 @@
+{
+  "time": "2026-11-18T14:12:43",
+  "source": "robot 10.30.18.12",
+  "workspace_ratio": 1.0136154890060425,
+  "settings": {
+    "view": "workspace",
+    "paused": false,
+    "undistort": false,
+    "workspace": "Test_2",
+    "deg_brightness": 1.0,
+    "deg_shadow": 0.0,
+    "deg_shadow_angle": 30,
+    "deg_shadow_pos": 0.5,
+    "deg_shadow_soft": 40,
+    "deg_blur": 0,
+    "deg_noise": 0,
+    "rec_grayworld": false,
+    "rec_retinex": false,
+    "rec_clahe": false,
+    "rec_clahe_clip": 2.0,
+    "rec_gamma": 1.0,
+    "color": "ANY",
+    "hsv_min": [
+      0,
+      50,
+      100
+    ],
+    "hsv_max": [
+      179,
+      255,
+      255
+    ],
+    "invert_hue": false,
+    "morph": 5,
+    "min_area": 150,
+    "ignore_corners": true,
+    "canny_lo": 50,
+    "canny_hi": 150
+  },
+  "stats": {
+    "brightness": 116.008759765625,
+    "mean_rgb": [
+      105.66568359375,
+      119.12392578125,
+      127.006572265625
+    ],
+    "green_cast": 1.0239633027261092,
+    "width": 640,
+    "height": 480,
+    "view_w": 978,
+    "view_h": 480,
+    "fps": 22.21583785095511,
+    "grab_ms": 64.90921974182129,
+    "proc_ms": 17.688751220703125,
+    "brightness_raw": 116.008759765625,
+    "markers_found": 4,
+    "workspace_ok": true,
+    "detections": [
+      {
+        "id": 1,
+        "shape": "OTHER(5)",
+        "x_rel": 0.45220625788785507,
+        "y_rel": 0.22367044571068662,
+        "area_px": 16935.5,
+        "angle_deg": -90.0,
+        "circularity": 0.3252159331669757,
+        "w_px": 149.0,
+        "h_px": 202.0
+      },
+      {
+        "id": 2,
+        "shape": "SQUARE",
+        "x_rel": 0.4756435237411547,
+        "y_rel": 0.49078726968174197,
+        "area_px": 696.5,
+        "angle_deg": -87.83892059326172,
+        "circularity": 0.3393008061616408,
+        "w_px": 15.385274887084961,
+        "h_px": 64.10531616210938
+      }
+    ]
+  },
+  "robot": {
+    "connected": true,
+    "host": "10.30.18.12",
+    "frames": "ROS bridge (live while moving)",
+    "error": "",
+    "workspaces": [
+      "",
+      "567",
+      "789",
+      "Matt",
+      "Test_1",
+      "Test_2",
+      "a_workspace",
+      "base plate",
+      "base_plate",
+      "grabngo",
+      "workspace_1",
+      "workspace_trial"
+    ],
+    "intrinsics": {
+      "fx": 508.069,
+      "fy": 506.445,
+      "cx": 332.821,
+      "cy": 242.984
+    },
+    "calibration_needed": false,
+    "rpi_temperature": 51.0,
+    "hw_error": "''",
+    "motor_errors": false,
+    "learning_mode": false,
+    "tool": "GRIPPER_2",
+    "status_time": 1795011160.999103,
+    "ratio": 1.0136154890060425
+  },
+  "last_robot_detection": {
+    "time": 1795008655.330443,
+    "found": false,
+    "filter": "ANY/RED",
+    "detect_s": 0.1,
+    "workspace": "Test_2",
+    "height_offset": 0.0
+  }
+}
