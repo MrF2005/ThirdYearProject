@@ -126,9 +126,14 @@ class LocalPerception:
         best = next((d for d in cands if d["ok"]), None)    # accepted first, largest first
         if best is None:
             return Detection(False, detect_s=round(time.time() - t0, 2), note=f"local: {log}")
-        yaw = math.radians(best["angle_deg"]) if best["shape"] == "SQUARE" else 0.0
+        # Square's rotation relative to the mat edges, normalised to [-45, 45) degrees the same way
+        # Niryo's own vision does (niryo_robot_vision contours.py: (angle + 45) % 90 - 45). A square
+        # looks the same every 90 degrees, so this is the smallest wrist turn that grips it square-on.
+        # minAreaRect returns [-90, 0) here, so without this an aligned square (-90) turned the wrist
+        # 90 degrees, away from the orientation the standing dx/dy correction was tuned at.
+        angle = (best["angle_deg"] + 45.0) % 90.0 - 45.0 if best["shape"] == "SQUARE" else 0.0
         pose = self.robot.get_target_pose_from_rel(self.workspace, self.height_offset,
-                                                   best["x_rel"], best["y_rel"], yaw)
+                                                   best["x_rel"], best["y_rel"], math.radians(angle))
         return Detection(True, pose.x, pose.y, pose.z, pose.roll, pose.pitch, pose.yaw,
                          f"ObjectShape.{best['shape']}", f"ObjectColor.{best['color']}",
-                         round(time.time() - t0, 2), note=f"local: {log}")
+                         round(time.time() - t0, 2), note=f"local: angle {angle:+.1f} deg; {log}")

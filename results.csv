@@ -162,3 +162,32 @@ Message : Goal has been aborted : Command has been aborted due to a collision or
 2026-11-20T16:58:37,sq_45_dy4,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,277.0,-4.9,42.9,3.8,0.38,25.91,1,"[robot] offset dx=0.0 dy=-4.0 mm still minor offset towards m1, not enough to cause lean or slip with object"
 2026-11-20T16:59:27,sq_45_dy4,Test_2,2,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,275.9,-2.5,42.9,3.8,0.37,23.79,1,[robot] offset dx=0.0 dy=-4.0 mm same as before - bias towards m1
 2026-11-20T17:00:06,sq_45_dy4,Test_2,3,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,276.1,1.0,42.9,3.8,0.22,56.24,1,"[robot] offset dx=0.0 dy=-4.0 mm same as prior - bias to m1, neglegible"
+2026-11-23T11:53:48,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,268.8,-14.7,43.2,21.6,0.23,9.7,0,"error: Command PICK_FROM_POSE KO : An error occured while executing the last command : Error Code : -3
+Message : Goal has been aborted : Command has been aborted due to a collision or a motor not able to follow the given trajectory wtf"
+2026-11-23T11:55:30,grip_test,Test_2,1,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,274.9,-20.6,43.3,21.6,0.35,29.33,1,[robot] offset dx=0.0 dy=-4 mm
+2026-11-23T12:12:27,mixed_local,Test_2,1,any,any,0,,,,,,,0.09,0.41,0,not detected local: no blobs
+2026-11-23T12:12:34,mixed_local,Test_2,2,any,any,1,ObjectShape.SQUARE,ObjectColor.GREEN,263.8,44.3,43.5,-158.4,0.09,111.47,1,[local] offset dx=0.0 dy=-4 mm | local: GREEN SQUARE 39.1x40.9 mm ok
+2026-11-23T12:15:19,mixed_local,Test_2,3,any,any,1,ObjectShape.SQUARE,ObjectColor.BLUE,336.4,-23.3,44.0,21.6,0.12,25.68,0,[local] offset dx=0.0 dy=-4 mm | local: BLUE SQUARE 40.5x40.8 mm ok
+2026-11-23T12:15:49,mixed_local,Test_2,4,square,red,1,ObjectShape.SQUARE,ObjectColor.RED,252.2,-1.8,43.1,-158.4,0.16,30.07,1,[local] offset dx=0.0 dy=-4 mm | local: RED SQUARE 36.0x36.2 mm ok
+2026-11-23T12:16:27,mixed_local,Test_2,5,circle,blue,1,ObjectShape.CIRCLE,ObjectColor.BLUE,222.7,-13.8,42.7,21.6,0.12,52.07,1,[local] offset dx=0.0 dy=-4 mm | local: BLUE CIRCLE 38.4x39.0 mm ok; BLUE SQUARE shape SQUARE (41.0x41.7 mm) REJECTED
+2026-11-23T12:17:27,mixed_local,Test_2,6,circle,red,0,,,,,,,0.03,0.36,0,not detected local: no blobs
+2026-11-23T12:17:39,mixed_local,Test_2,7,any,blue,1,ObjectShape.SQUARE,ObjectColor.BLUE,262.7,-78.0,42.8,-158.4,0.18,23.8,0,[local] offset dx=0.0 dy=-4 mm | local: BLUE SQUARE 39.6x39.0 mm ok
+2026-11-23T12:18:10,mixed_local,Test_2,8,any,red,1,ObjectShape.SQUARE,ObjectColor.RED,254.8,-58.2,42.8,-158.4,0.11,31.19,0,[local] offset dx=0.0 dy=-4 mm | local: RED SQUARE 37.9x37.8 mm ok
+2026-11-23T12:18:44,mixed_local,Test_2,9,any,red,1,ObjectShape.SQUARE,ObjectColor.RED,204.7,-3.2,42.5,-158.4,0.14,199.85,0,[local] offset dx=0.0 dy=-4 mm | local: RED SQUARE 38.4x37.9 mm ok
+2026-11-23T12:22:08,mixed_local,Test_2,10,any,red,1,ObjectShape.SQUARE,ObjectColor.RED,290.5,-18.6,43.5,-158.4,0.12,36.52,0,[local] offset dx=0.0 dy=-4 mm | local: RED SQUARE 38.3x38.5 mm ok
+2026-11-23T12:22:57,mixed_local,Test_2,11,any,red,1,ObjectShape.SQUARE,ObjectColor.RED,287.0,-3.4,43.5,-158.4,0.11,60.65,1,[local] offset dx=0.0 dy=-4 mm | local: RED SQUARE 37.8x37.9 mm ok
+2026-11-23T12:24:06,mixed_local,Test_2,12,any,any,1,ObjectShape.SQUARE,ObjectColor.GREEN,335.2,-9.7,44.1,-158.4,0.16,35.29,1,[local] offset dx=0.0 dy=-4 mm | local: GREEN SQUARE 40.8x39.1 mm ok; BLUE SQUARE 37.7x40.4 mm ok; GREEN CIRCLE 38.4x37.6 mm ok
+2026-11-23T12:24:43,mixed_local,Test_2,13,any,any,1,ObjectShape.SQUARE,ObjectColor.BLUE,254.1,35.8,43.3,21.6,0.18,170.66,0,[local] offset dx=0.0 dy=-4 mm | local: BLUE SQUARE 37.0x39.5 mm ok; GREEN CIRCLE 37.6x37.6 mm ok
+2026-11-23T12:27:37,mixed_local,Test_2,14,any,green,1,ObjectShape.CIRCLE,ObjectColor.GREEN,203.6,-6.4,42.4,21.6,0.14,45.02,1,[local] offset dx=0.0 dy=-4 mm | local: GREEN CIRCLE 38.4x38.4 mm ok
+2026-11-23T12:28:24,mixed_local,Test_2,15,any,any,1,ObjectShape.SQUARE,ObjectColor.BLUE,200.4,-5.6,42.4,-158.4,0.11,41.06,1,[local] offset dx=0.0 dy=-4 mm | local: BLUE SQUARE 40.6x40.3 mm ok
+2026-11-23T12:29:10,mixed_local,Test_2,16,any,any,1,ObjectShape.SQUARE,ObjectColor.RED,295.7,23.9,43.8,-158.4,0.14,110.23,0,[local] offset dx=0.0 dy=-4 mm | local: RED SQUARE 37.9x37.5 mm ok
+2026-11-23T12:31:37,mixed_local,Test_2,1,any,any,1,ObjectShape.SQUARE,ObjectColor.GREEN,277.1,-32.3,43.2,21.6,0.11,20.84,1,[local] offset dx=0.0 dy=-4 mm | local: angle -6.0 deg; GREEN SQUARE 39.3x40.8 mm ok
+2026-11-23T12:32:04,mixed_local,Test_2,2,square,blue,1,ObjectShape.SQUARE,ObjectColor.BLUE,279.5,38.3,43.6,21.6,0.14,21.82,1,[local] offset dx=0.0 dy=-4 mm | local: angle +35.8 deg; BLUE SQUARE 40.8x41.8 mm ok
+2026-11-23T12:32:37,mixed_local,Test_2,3,any,any,1,ObjectShape.CIRCLE,ObjectColor.BLUE,342.6,-6.3,44.2,21.6,0.1,22.26,1,[local] offset dx=0.0 dy=-4 mm | local: angle +0.0 deg; BLUE CIRCLE 41.9x38.2 mm ok
+2026-11-23T12:33:02,mixed_local,Test_2,4,any,any,1,ObjectShape.CIRCLE,ObjectColor.RED,269.1,-88.4,42.9,21.6,0.19,20.83,1,[local] offset dx=0.0 dy=-4 mm | local: angle +0.0 deg; RED CIRCLE 36.6x36.6 mm ok
+2026-11-23T12:33:27,mixed_local,Test_2,5,any,any,1,ObjectShape.SQUARE,ObjectColor.GREEN,308.8,-63.4,43.5,21.6,0.14,20.72,1,[local] offset dx=0.0 dy=-4 mm | local: angle +0.0 deg; GREEN SQUARE 40.1x40.9 mm ok
+2026-11-23T12:34:09,mixed_local,Test_2,6,any,any,1,ObjectShape.CIRCLE,ObjectColor.RED,189.5,-5.1,42.3,21.6,0.33,29.66,1,[local] offset dx=0.0 dy=-4 mm | local: angle +0.0 deg; RED CIRCLE 36.8x35.9 mm ok
+2026-11-23T12:35:05,mixed_local,Test_2,7,any,any,1,ObjectShape.CIRCLE,ObjectColor.BLUE,234.2,-65.9,42.5,21.6,0.07,23.21,1,[local] offset dx=0.0 dy=-4 mm | local: angle +0.0 deg; BLUE CIRCLE 37.6x38.4 mm ok
+2026-11-23T12:35:33,mixed_local,Test_2,8,any,any,1,ObjectShape.SQUARE,ObjectColor.GREEN,194.4,-4.0,42.3,21.6,0.11,38.45,1,[local] offset dx=0.0 dy=-4 mm | local: angle -45.0 deg; GREEN SQUARE 39.6x40.2 mm ok
+2026-11-23T12:36:18,mixed_local,Test_2,9,any,any,1,ObjectShape.SQUARE,ObjectColor.BLUE,230.6,39.3,43.0,21.6,0.2,23.52,1,[local] offset dx=0.0 dy=-4 mm | local: angle +0.0 deg; BLUE SQUARE 40.9x36.8 mm ok
+2026-11-23T12:36:47,mixed_local,Test_2,10,any,any,1,ObjectShape.SQUARE,ObjectColor.GREEN,266.9,-93.7,42.8,21.6,0.08,215.56,1,[local] offset dx=0.0 dy=-4 mm | local: angle +38.3 deg; GREEN SQUARE 40.3x40.3 mm ok
