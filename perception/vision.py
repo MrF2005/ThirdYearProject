@@ -189,6 +189,156 @@ def warp_workspace(img, ordered, ratio=1.0):
     return extract_sub_img(img, ordered, ratio_w_h=ratio) if ordered else None
 
 
+# ---------------------------------------------------------------- markers from any camera
+#
+# Added 1 Dec 2026 for the second camera (Orbbec Femto Bolt, fixed above the mat). The functions
+# above are unchanged and still used for the wrist camera.
+#
+# pyniryo's marker finder is tuned to the wrist camera: it only keeps rings 4-35 px in radius and
+# thresholds with a 15 px block (find_markers_from_img_thresh, extract_img_markers). From the Bolt
+# the rings are about 20-30 px at 1080p but 40-60 px at 4K, depending on height, so it misses them.
+# find_workspace_any_scale() runs the same finder on scaled-down copies until the workspace is found,
+# then re-measures each marker centre on the full-resolution image (sub-pixel), so the warp keeps
+# the full camera resolution. It also insists that the corner order came from the marker ids
+# (exactly one marker of one type), because otherwise pyniryo falls back to ordering by image
+# position and the crop would be rotated differently from the wrist camera's: the same x_rel/y_rel
+# would then mean a different place on the mat.
+
+class FullResMarker:
+    """A marker centre in full-resolution pixels (float), with the interface the warp code expects."""
+
+    def __init__(self, cx, cy, radius, identifiant):
+        self.cx_f, self.cy_f = float(cx), float(cy)
+        self.cx, self.cy = int(round(cx)), int(round(cy))
+        self.radius = int(round(radius))
+        self.identifiant = identifiant
+
+    def get_center(self):
+        return self.cx, self.cy
+
+    def get_radius(self):
+        return self.radius
+
+    def center_f(self):
+        return self.cx_f, self.cy_f
+
+
+def markers_id_ordered(ordered):
+    """True if pyniryo ordered the corners from the marker ids (one odd marker, listed first).
+
+    Only then is corner 1 the same physical marker for every camera, so crops from different
+    cameras share one orientation."""
+    if not ordered or len(ordered) != 4:
+        return False
+    ids = [getattr(m, "identifiant", None) for m in ordered]
+    for odd in ("A", "B"):
+        if ids.count(odd) == 1:
+            return ids[0] == odd
+    return False
+
+
+def _refine_marker(gray, m, k):
+    """Re-measure a marker found on a copy scaled by 1/k, on the full-resolution grey image."""
+    cx0, cy0, r0 = m.cx * k, m.cy * k, m.radius * k
+    half = int(r0 * 1.5 + 4)
+    h, w = gray.shape[:2]
+    x0, y0 = max(0, int(cx0) - half), max(0, int(cy0) - half)
+    x1, y1 = min(w, int(cx0) + half + 1), min(h, int(cy0) + half + 1)
+    roi = gray[y0:y1, x0:x1]
+    if roi.size == 0:
+        return FullResMarker(cx0, cy0, r0, m.identifiant)
+    block = max(3, int(round(15 * k)) | 1)
+    thresh = cv2.adaptiveThreshold(roi, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, block, 25)
+    centres = []
+    for c in cv2.findContours(thresh, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[-2]:
+        (x, y), rad = cv2.minEnclosingCircle(c)
+        if not (4 * k < rad < 1.2 * r0 + 2):
+            continue
+        if math.hypot(x + x0 - cx0, y + y0 - cy0) <= 3 * k + 1:     # concentric with the marker
+            centres.append((x + x0, y + y0))
+    if len(centres) >= 2:
+        cx, cy = np.mean(centres, axis=0)
+        return FullResMarker(cx, cy, r0, m.identifiant)
+    return FullResMarker(cx0, cy0, r0, m.identifiant)
+
+
+def find_workspace_any_scale(img, ratio=1.0, require_ids=True, base_width=1920):
+    """find_workspace() for a camera of any resolution or distance (used for the second camera).
+
+    Tries scales from base_width/width upwards and downwards until pyniryo's finder sees the 4
+    markers (with an id-based corner order if require_ids). Returns (ordered, candidates, scale):
+    ordered holds FullResMarker objects in full-resolution pixels (or None), candidates are the
+    marker-like blobs at the scale that was used (scaled back up, for drawing), scale is the
+    factor the image was shrunk by (1.0 = full resolution).
+    """
+    h, w = img.shape[:2]
+    first = min(1.0, base_width / float(w))
+    scales = [first] + [s for s in (1.0, 0.75, 0.5, 1 / 3, 0.25) if abs(s - first) > 0.05 and s * w >= 480]
+    gray = None
+    last_cands, last_scale = [], first
+    for s in scales:
+        small = img if s >= 0.999 else cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        ordered, cands = find_workspace(small, ratio)
+        k = 1.0 / s
+        if cands:
+            last_cands = [FullResMarker(c.cx * k, c.cy * k, c.radius * k, getattr(c, "identifiant", None))
+                          for c in cands]
+            last_scale = s
+        if ordered is None or (require_ids and not markers_id_ordered(ordered)):
+            continue
+        if gray is None:
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        refined = [_refine_marker(gray, m, k) for m in ordered]
+        return refined, last_cands, s
+    return None, last_cands, last_scale
+
+
+def workspace_size_px(ratio, short_px):
+    """(width, height) of a workspace crop with short_px on its short side (pyniryo's convention)."""
+    if ratio >= 1.0:
+        return int(round(ratio * short_px)), int(short_px)
+    return int(short_px), int(round(short_px / ratio))
+
+
+def warp_workspace_px(img, ordered, ratio=1.0, short_px=200):
+    """Like warp_workspace(), but with any crop size and sub-pixel marker centres.
+
+    Returns (crop, H) where H maps full-image pixels to crop pixels, or (None, None).
+    With short_px=200 and integer centres this gives the same crop as pyniryo's extract_sub_img.
+    """
+    if not ordered or len(ordered) != 4:
+        return None, None
+    tw, th = workspace_size_px(ratio, short_px)
+    src = np.array([m.center_f() if hasattr(m, "center_f") else m.get_center() for m in ordered], np.float32)
+    dst = np.array([[0, 0], [tw - 1, 0], [tw - 1, th - 1], [0, th - 1]], np.float32)
+    H = cv2.getPerspectiveTransform(src, dst)
+    return cv2.warpPerspective(img, H, (tw, th), flags=cv2.INTER_LINEAR), H
+
+
+def marker_quad_px_per_mm(ordered, ws_short_mm, ratio=1.0):
+    """Average source-image pixels per mm over the workspace (from the marker quadrilateral)."""
+    if not ordered or not ws_short_mm:
+        return None
+    pts = np.array([m.center_f() if hasattr(m, "center_f") else m.get_center() for m in ordered], np.float32)
+    area_px = abs(float(cv2.contourArea(pts)))
+    long_mm = ws_short_mm * (ratio if ratio >= 1.0 else 1.0 / ratio)
+    return math.sqrt(area_px / (ws_short_mm * long_mm)) if area_px > 0 else None
+
+
+def keystone(ordered):
+    """How far the marker quadrilateral is from a parallelogram, as a fraction (0 = square-on view).
+
+    A tilted camera sees the top of each piece shifted sideways (piece height x tan(tilt)), which
+    the marker homography cannot remove, so this is shown as a positioning aid."""
+    if not ordered or len(ordered) != 4:
+        return None
+    p = [np.array(m.center_f() if hasattr(m, "center_f") else m.get_center(), float) for m in ordered]
+    side = [np.linalg.norm(p[i] - p[(i + 1) % 4]) for i in range(4)]
+    a = abs(side[0] - side[2]) / max(side[0], side[2], 1e-6)
+    b = abs(side[1] - side[3]) / max(side[1], side[3], 1e-6)
+    return max(a, b)
+
+
 # ---------------------------------------------------------------- colour and shape
 
 def hsv_mask(img, hsv_min, hsv_max, invert_hue=False, morph=5):

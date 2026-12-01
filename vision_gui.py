@@ -48,7 +48,23 @@ axes); the Workspace view (crop and mask) is in mm from the workspace's top-left
 the crop scale is known, crop pixels otherwise. The footer shows the cursor in the same units.
 Drawn in the browser, in a margin around the image, so snapshots and recordings stay clean.
 
-Browser keys: 1-7 views, Space pause, S snapshot, R record, G grid, A axes, P pick colour. Ctrl+C here to stop.
+Second camera (Orbbec Femto Bolt above the mat, added 1 Dec 2026): start with --bolt.
+    python3 vision_gui.py --bolt                          # Bolt found by its 4K mode, captured at 4K
+    python3 vision_gui.py --bolt --bolt-res 1920x1080     # lighter on the Mac
+    python3 vision_gui.py --image data/gui/snap_x/raw.png --mm-per-px 0.84 --bolt-image snapshots/bolt_live/x_raw.jpg
+The Bolt runs the same local detector (its own HSV from configs/bolt_hsv.json, else the tuned values;
+true piece sizes) on a crop warped to the same id-ordered workspace frame, so both cameras report
+positions in the same workspace mm. Views 8 Bolt (camera, markers, detections), 9 Bolt workspace
+(crop + mask, use it to tune the Bolt's HSV and save with 'Save sliders as Bolt HSV'), 0 Compare
+(both workspaces side by side with each piece's accuracy score). The 'Cameras & accuracy score'
+panel lists every piece with each camera's score (perception/scoring.py, over the last few frames)
+and which camera a dual-perception pick would use (runTrials.py --perception dual).
+Simulated degradation and recovery apply to the wrist camera only, unless 'Apply to the Bolt too'
+is ticked (a simulated shadow is drawn in each image's own pixels, so it is not the same physical
+shadow in both views; real lighting changes affect both).
+
+Browser keys: 1-7 views, 8 Bolt, 9 Bolt workspace, 0 Compare, Space pause, S snapshot, R record, G grid,
+A axes, P pick colour. Ctrl+C here to stop.
 Outputs go to data/gui/.
 """
 import argparse
@@ -72,12 +88,17 @@ from pyniryo import NiryoRobot, ObjectColor, ObjectShape
 
 from execution.connection import RobotBroker, broker_available, connect
 from perception import Perception
+from perception import scoring
 from perception import vision as V
+from perception.bolt_perception import (BOLT_SIZES_FILE, CROP_SHORT_PX_BOLT, bolt_morph, load_bolt_hsv,
+                                        save_bolt_hsv)
 from perception.local_detector import CROP_SHORT_PX, PIECE_SIZE_MM, load_piece_sizes
 from perception.camera_stream import RosCameraStream
 
 OUT_DIR = Path("data/gui")
-VIEWS = ["camera", "processed", "markers", "workspace", "mask", "edges", "split"]
+VIEWS = ["camera", "processed", "markers", "workspace", "mask", "edges", "split", "bolt", "bolt_ws", "compare"]
+BOLT_VIEWS = {"bolt", "bolt_ws", "compare"}     # drawn by the Bolt's frame loop
+BOLT_VIEW_MAX_W = 1280                          # the Bolt view is shrunk to this width for the browser
 
 DEFAULT_SETTINGS = {
     "view": "camera", "paused": False, "undistort": False, "workspace": "Test_2",
@@ -94,6 +115,8 @@ DEFAULT_SETTINGS = {
     "niryo_presets": False, "size_filter": True, "size_tol": 0.20, "split_touching": True,
     # edges
     "canny_lo": 50, "canny_hi": 150,
+    # second camera: apply the simulated degradation and recovery to the Bolt's frames too
+    "bolt_deg_rec": False,
 }
 LIMITS = {
     "deg_brightness": (0.0, 3.0), "deg_shadow": (0.0, 1.0), "deg_shadow_angle": (0, 360),
@@ -222,6 +245,35 @@ class RobotSource:
         return img
 
 
+class BoltImageCamera:
+    """Replays an image (or folder) as if it were the Femto Bolt (--bolt-image), for testing offline.
+    Same calls NedVision makes on perception.bolt_camera.BoltCamera."""
+
+    def __init__(self, path, fps=5.0):
+        p = Path(path)
+        files = sorted(f for f in p.iterdir() if f.suffix.lower() in (".png", ".jpg", ".jpeg")) if p.is_dir() else [p]
+        self.frames = [img for img in (cv2.imread(str(f)) for f in files) if img is not None]
+        if not self.frames:
+            sys.exit(f"No readable Bolt images at {path}")
+        self.height, self.width = self.frames[0].shape[:2]
+        self.label = f"Bolt replay: {p.name} ({len(self.frames)} frame{'s' * (len(self.frames) != 1)})"
+        self.period, self.i, self.fps, self.error, self.index = 1.0 / fps, 0, fps, "", None
+
+    def start(self):
+        return self
+
+    def stop(self):
+        pass
+
+    def is_live(self):
+        return True
+
+    def wait_frame(self, after_id=0, timeout=2.0):
+        time.sleep(self.period)
+        self.i += 1
+        return self.frames[(self.i - 1) % len(self.frames)].copy(), self.i
+
+
 # ---------------------------------------------------------------------------------- app
 
 class VisionApp:
@@ -255,6 +307,16 @@ class VisionApp:
         self.busy = None
         self.script = None
         self._connecting = False
+
+        # second camera (Femto Bolt), set in main() with --bolt / --bolt-image
+        self.bolt = None
+        self.bolt_crop_px = getattr(args, "bolt_crop", CROP_SHORT_PX_BOLT)
+        self.bolt_hsv = load_bolt_hsv()                     # configs/bolt_hsv.json over HSV_TUNED
+        self.bolt_sizes = load_piece_sizes(BOLT_SIZES_FILE)  # {} -> true piece sizes
+        self.bolt_last, self.bolt_stats = {}, {"enabled": False}
+        self.wrist_last = {}
+        self.scoreboard = scoring.ScoreBoard(window=8)
+        self.scores, self.scores_t = [], 0.0
 
     # ---- utilities
     def log(self, msg):
@@ -478,17 +540,35 @@ class VisionApp:
         ordered, cands = V.find_workspace(img, self.ratio)
         crop = V.warp_workspace(img, ordered, self.ratio)
         crop_mask, dets = self.detect(crop, s) if crop is not None else (None, [])
-        view = self.render(s, cam, img, ordered, cands, crop, crop_mask, dets)
-        ok, buf = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        self.wrist_last = {"crop": crop, "dets": dets, "mask": crop_mask, "time": time.time()}
+        if self.bolt is not None:      # accuracy score needs a history of the wrist camera too
+            ws_mm = self.mm_per_px * CROP_SHORT_PX if self.mm_per_px else None
+            self.scoreboard.update("wrist", crop, dets, self.mm_per_px,
+                                   V.marker_quad_px_per_mm(ordered, ws_mm, self.ratio) if ordered else None,
+                                   self.hsv_table(s), self.expected_mm, s["size_tol"])
+        # Bolt views are drawn and published by bolt_loop(); this loop still keeps its results fresh
+        view = None if s["view"] in BOLT_VIEWS else self.render(s, cam, img, ordered, cands, crop, crop_mask, dets)
 
         stats = V.image_stats(img)
         stats.update({
-            "width": raw.shape[1], "height": raw.shape[0], "view_w": view.shape[1], "view_h": view.shape[0],
+            "width": raw.shape[1], "height": raw.shape[0],
             "fps": self.fps, "grab_ms": grab_ms, "proc_ms": (time.time() - t0) * 1000,
             "brightness_raw": float(cv2.cvtColor(cam, cv2.COLOR_BGR2GRAY).mean()),
             "markers_found": len(cands), "workspace_ok": crop is not None,
             "detections": [{k: v for k, v in d.items() if k not in ("contour", "centre_px")} for d in dets],
         })
+        if view is not None:
+            stats.update(view_w=view.shape[1], view_h=view.shape[0])
+        with self.cond:
+            self.last = {"raw": raw, "processed": img, "view": view if view is not None else self.last.get("view"),
+                         "crop": crop, "mask": crop_mask, "settings": s}
+            self.stats = stats
+        if view is not None:
+            self.publish(view)
+
+    def publish(self, view):
+        """Send a rendered view to the browser (and the recorder, if recording)."""
+        ok, buf = cv2.imencode(".jpg", view, [cv2.IMWRITE_JPEG_QUALITY, 85])
         if self.recorder is not None:
             try:
                 size = (view.shape[1], view.shape[0])
@@ -496,13 +576,197 @@ class VisionApp:
             except Exception as e:
                 self.log(f"Recording error: {e}")
         with self.cond:
-            self.last = {"raw": raw, "processed": img, "view": view, "crop": crop, "mask": crop_mask,
-                         "settings": s}
-            self.stats = stats
             if ok:
                 self.jpeg = buf.tobytes()
             self.frame_id += 1
             self.cond.notify_all()
+
+    # ---- second camera (Femto Bolt)
+    def bolt_mm_per_px(self):
+        """Bolt crop scale: the same workspace (measured through the robot) over a bigger crop."""
+        return self.mm_per_px * CROP_SHORT_PX / self.bolt_crop_px if self.mm_per_px else None
+
+    def bolt_expected_mm(self, colour, shape):
+        return self.bolt_sizes.get(f"{colour}_{shape}", PIECE_SIZE_MM.get(shape, 38.5))
+
+    def bolt_hsv_table(self, s):
+        """Like hsv_table(), but ALL uses the Bolt's own thresholds (single colours use the sliders,
+        so the sliders can be tuned on the Bolt workspace view and saved)."""
+        if s["color"] == "ALL":
+            src = V.HSV_PRESETS if s["niryo_presets"] else self.bolt_hsv
+            return {c: src[c] for c in V.DETECT_COLOURS}
+        return {s["color"]: (s["hsv_min"], s["hsv_max"], s["invert_hue"])}
+
+    def bolt_loop(self):
+        last_id, raw = 0, None
+        while not self.stop.is_set():
+            s = self.get_settings()
+            if s["paused"] and raw is not None:
+                time.sleep(0.08)
+            else:
+                frame, fid = self.bolt.wait_frame(last_id, timeout=1.0)
+                if frame is None:
+                    self.bolt_stats.update(live=False, error=getattr(self.bolt, "error", "") or "no frames")
+                    if s["view"] in BOLT_VIEWS:
+                        self.publish(self.placeholder("Femto Bolt: waiting for frames..."))
+                    continue
+                last_id, raw = fid, frame
+            try:
+                self.process_bolt(raw, s)
+            except Exception as e:
+                self.log(f"Bolt processing error: {e}")
+                traceback.print_exc()
+                time.sleep(0.3)
+
+    def process_bolt(self, raw, s):
+        t0 = time.time()
+        img = V.recover(V.degrade(raw, s, self.rng), s) if s["bolt_deg_rec"] else raw
+        ordered, cands, scale = V.find_workspace_any_scale(img, self.ratio)
+        crop, H = V.warp_workspace_px(img, ordered, self.ratio, self.bolt_crop_px) if ordered else (None, None)
+        mm = self.bolt_mm_per_px()
+        table = self.bolt_hsv_table(s)
+        k = self.bolt_crop_px / CROP_SHORT_PX
+        dets, mask = [], None
+        if crop is not None:
+            morph = (int(round(s["morph"] * k)) | 1) if s["morph"] > 1 else s["morph"]
+            masks, dets = V.detect_objects(
+                crop, table, mm_per_px=mm if s["size_filter"] else None, expected_mm=self.bolt_expected_mm,
+                tolerance=s["size_tol"], morph=morph, min_area_px=s["min_area"] * k * k,
+                ignore_corners=s["ignore_corners"], split=s["split_touching"])
+            mask = V.combined_mask_bgr(masks) if len(masks) > 1 else next(iter(masks.values()))
+        ws_mm = self.mm_per_px * CROP_SHORT_PX if self.mm_per_px else None
+        px_mm = V.marker_quad_px_per_mm(ordered, ws_mm, self.ratio) if ordered and ws_mm else None
+        self.scoreboard.update("bolt", crop, dets, mm, px_mm, table, self.bolt_expected_mm, s["size_tol"])
+        grey = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        self.bolt_last = {"raw": raw, "processed": img, "ordered": ordered, "cands": cands, "crop": crop,
+                          "mask": mask, "dets": dets, "H": H, "time": time.time()}
+        self.bolt_stats = {
+            "enabled": True, "live": True, "label": self.bolt.label, "error": "",
+            "width": raw.shape[1], "height": raw.shape[0], "fps": getattr(self.bolt, "fps", 0.0),
+            "proc_ms": (time.time() - t0) * 1000, "markers_found": len(cands), "workspace_ok": crop is not None,
+            "marker_scale": scale, "keystone": V.keystone(ordered), "px_per_mm": px_mm, "mm_per_px": mm,
+            "crop_px": self.bolt_crop_px, "brightness": float(grey.mean()),
+            "clipped": float((img.max(axis=2) >= 250).mean()),
+            "hsv_source": "Niryo presets" if s["niryo_presets"] and s["color"] == "ALL" else
+            ("sliders" if s["color"] != "ALL" else "Bolt HSV"),
+            "detections": [{k2: v for k2, v in d.items() if k2 not in ("contour", "centre_px")} for d in dets],
+        }
+        if time.time() - self.scores_t > 0.25:       # scoring every frame is wasteful
+            self.scores, self.scores_t = self.scoreboard.table(), time.time()
+        if s["view"] in BOLT_VIEWS:
+            self.publish(self.render_bolt(s))
+
+    def placeholder(self, text, w=960, h=480):
+        out = np.full((h, w, 3), 24, np.uint8)
+        label(out, text, (20, h // 2), 0.6, (180, 180, 180))
+        self.view_meta = {"view": "placeholder", "panels": [], "out_w": w, "out_h": h}
+        return out
+
+    def score_label(self, camera, d, mm_per_px, crop_shape):
+        """This camera's accuracy score for detection d, from the scoreboard rows (or None)."""
+        if not mm_per_px:
+            return None
+        x, y = scoring.workspace_mm(d, crop_shape, mm_per_px)
+        for row in self.scores:
+            e = row["cams"].get(camera)
+            if e and e["pos_mm"] and e["color"] == d["color"] and e["shape"] == d["shape"] \
+                    and math.hypot(e["pos_mm"][0] - x, e["pos_mm"][1] - y) <= scoring.AGREE_MM:
+                return e["score"], row["best"] == camera and len(row["cams"]) > 1
+        return None
+
+    def render_bolt(self, s):
+        b, v = self.bolt_last, s["view"]
+        if not b:
+            return self.placeholder("Femto Bolt: no frame processed yet")
+        if v == "bolt_ws":
+            meta = {"view": v}
+            if b["crop"] is None:
+                out = self.placeholder("Bolt: workspace not found - all 4 markers must be visible (id-ordered)")
+                return out
+            out = self.render_workspace(s, b["crop"], b["mask"], b["dets"], meta, mm_per_px=self.bolt_mm_per_px(),
+                                        robot_overlay=False, title="Bolt", camera="bolt")
+            meta.update(out_w=int(out.shape[1]), out_h=int(out.shape[0]))
+            self.view_meta = meta
+            return out
+        if v == "compare":
+            return self.render_compare(s)
+        # "bolt": the camera image with markers, workspace outline and detections mapped back
+        img = b["processed"]
+        h, w = img.shape[:2]
+        k = min(1.0, BOLT_VIEW_MAX_W / w)
+        out = cv2.resize(img, (int(w * k), int(h * k)), interpolation=cv2.INTER_AREA) if k < 1 else img.copy()
+        for m in b["cands"]:
+            cv2.circle(out, (int(m.cx_f * k), int(m.cy_f * k)), max(2, int(m.radius * k)), (0, 0, 255), 2)
+        if b["ordered"]:
+            pts = np.array([[m.cx_f * k, m.cy_f * k] for m in b["ordered"]], np.int32)
+            cv2.polylines(out, [pts], True, (0, 220, 255), 1, cv2.LINE_AA)
+            for i, (px, py) in enumerate(pts):
+                cv2.circle(out, (int(px), int(py)), max(3, int(b["ordered"][i].radius * k)), (0, 200, 0), 2)
+                label(out, str(i + 1), (px + 6, py - 14), 0.8, (0, 230, 0), 2)
+        if b["H"] is not None and b["dets"]:
+            Hinv = np.linalg.inv(b["H"])
+            mm = self.bolt_mm_per_px()
+            for d in sorted(b["dets"], key=lambda d: d["ok"]):
+                cnt = cv2.perspectiveTransform(d["contour"].reshape(-1, 1, 2).astype(np.float32), Hinv) * k
+                cnt = cnt.astype(np.int32)
+                if not d["ok"]:
+                    cv2.drawContours(out, [cnt], -1, (150, 150, 150), 1, cv2.LINE_AA)
+                    continue
+                col = V.DRAW_BGR.get(d["color"], (255, 160, 0))
+                cv2.drawContours(out, [cnt], -1, col, 2, cv2.LINE_AA)
+                sc = self.score_label("bolt", d, mm, b["crop"].shape)
+                bx, by, _, _ = cv2.boundingRect(cnt)
+                label(out, f"{d['color'].lower()} {d['shape'].lower()}" + (f" {sc[0]:.0f}" if sc else ""),
+                      (bx, max(14, by - 6)), 0.45, col)
+        st = self.bolt_stats
+        ks = st.get("keystone")
+        txt = (f"Femto Bolt {w}x{h} | workspace {'OK' if b['ordered'] else 'NOT found'} ({len(b['cands'])} markers)"
+               + (f" | tilt {100 * ks:.0f}%" if ks is not None else "")
+               + (f" | {st['px_per_mm']:.2f} px/mm" if st.get("px_per_mm") else ""))
+        label(out, txt, (10, out.shape[0] - 12), 0.55, (0, 230, 0) if b["ordered"] else (60, 80, 255))
+        oh, ow = out.shape[:2]
+        self.view_meta = {"view": v, "panels": [axis_panel(0, ow, oh, "px", 1.0 / k)], "out_w": ow, "out_h": oh}
+        return out
+
+    def render_compare(self, s):
+        """Wrist and Bolt workspaces side by side, every accepted piece labelled with its score."""
+        H = 480
+        halves = []
+        for cam, data, mm, title in (("wrist", self.wrist_last, self.mm_per_px, "wrist camera"),
+                                     ("bolt", self.bolt_last, self.bolt_mm_per_px(), "Femto Bolt")):
+            crop = data.get("crop") if data else None
+            if crop is None:
+                half = np.full((H, H, 3), 24, np.uint8)
+                label(half, f"{title}: no workspace", (20, H // 2), 0.6, (180, 180, 180))
+                halves.append(half)
+                continue
+            ch, cw = crop.shape[:2]
+            kk = H / ch
+            half = cv2.resize(crop, (int(round(cw * kk)), H), interpolation=cv2.INTER_LINEAR)
+            for d in data["dets"]:
+                if not d["ok"]:
+                    continue
+                cnt = (d["contour"] * kk).astype(np.int32)
+                col = V.DRAW_BGR.get(d["color"], (255, 160, 0))
+                sc = self.score_label(cam, d, mm, crop.shape)
+                cv2.drawContours(half, [cnt], -1, col, 4 if (sc and sc[1]) else 2, cv2.LINE_AA)
+                p = (int(d["centre_px"][0] * kk), int(d["centre_px"][1] * kk))
+                cv2.drawMarker(half, p, (255, 255, 255), cv2.MARKER_CROSS, 12, 2)
+                if sc:
+                    label(half, f"{sc[0]:.0f}" + (" pick" if sc[1] else ""), (p[0] - 16, p[1] - 12), 0.6,
+                          (120, 255, 120) if sc[1] else (235, 235, 235), 2 if sc[1] else 1)
+            label(half, title, (8, 22), 0.6, (0, 220, 255))
+            halves.append(half)
+        out = cv2.hconcat([halves[0], np.full((H, 4, 3), 40, np.uint8), halves[1]])
+        label(out, "number = accuracy score for that piece in that camera; thick outline + 'pick' = camera "
+                   "a dual pick would use", (8, H - 10), 0.42, (220, 220, 220))
+        w0 = halves[0].shape[1]
+        self.view_meta = {"view": "compare", "out_w": int(out.shape[1]), "out_h": H, "panels": [
+            axis_panel(0, w0, H, "mm" if self.mm_per_px else "px",
+                       (self.mm_per_px * CROP_SHORT_PX / H) if self.mm_per_px else 1.0),
+            axis_panel(w0 + 4, halves[1].shape[1], H, "mm" if self.mm_per_px else "px",
+                       (self.mm_per_px * CROP_SHORT_PX / H) if self.mm_per_px else 1.0)]}
+        return out
 
     def hsv_table(self, s):
         """{colour: (hsv_min, hsv_max, invert)} for the current colour setting."""
@@ -573,8 +837,12 @@ class VisionApp:
         self.view_meta = meta
         return out
 
-    def render_workspace(self, s, crop, crop_mask, dets, meta):
+    def render_workspace(self, s, crop, crop_mask, dets, meta, mm_per_px=None, robot_overlay=True, title="",
+                         camera="wrist"):
+        """Crop with detections | mask. Defaults draw the wrist camera; the Bolt passes its own scale,
+        no robot overlay, a title and camera="bolt" (pieces then show the Bolt's accuracy score)."""
         H = 480
+        mmpp = self.mm_per_px if mm_per_px is None else mm_per_px
         if crop is None:
             out = np.full((H, 960, 3), 24, np.uint8)
             label(out, "Workspace not found: all 4 markers must be visible (see Markers view)",
@@ -604,11 +872,13 @@ class VisionApp:
                 cv2.arrowedLine(big, p, (int(p[0] + 26 * math.cos(a)), int(p[1] + 26 * math.sin(a))), (255, 255, 255), 1)
             bx, by, bw, bh = cv2.boundingRect(cnt)     # labels above and below the piece
             x0 = max(4, min(bx, W - 170))
-            label(big, f"#{d['id']} {d['color']} {d['shape']} {d['votes']}/3", (x0, max(14, by - 7)), 0.42, col)
+            sc = self.score_label(camera, d, mmpp, crop.shape) if self.bolt is not None else None
+            label(big, f"#{d['id']} {d['color']} {d['shape']} {d['votes']}/3" + (f"  score {sc[0]:.0f}" if sc else ""),
+                  (x0, max(14, by - 7)), 0.42, col)
             size = f"{d['w_mm']:.0f}x{d['h_mm']:.0f} mm" if "w_mm" in d else f"{d['w_px']:.0f}x{d['h_px']:.0f} px"
             label(big, size + (" (split)" if d.get("split") else ""), (x0, min(H - 24, by + bh + 15)), 0.4,
                   (230, 230, 230))
-        rd = self.robot_detection
+        rd = self.robot_detection if robot_overlay else None
         if rd and rd.get("found") and rd.get("rel") and time.time() - rd["time"] < 20:
             p = (int(rd["rel"][0] * W), int(rd["rel"][1] * H))
             blob = robot_blob(crop, rd)
@@ -623,17 +893,18 @@ class VisionApp:
                 txt = f"robot: {rd['color']} {rd['shape']} (no local outline)"
             label(big, txt, (p[0] + 12, p[1] + 22), 0.5, (120, 255, 120))
         n_ok = sum(1 for d in dets if d["ok"])
-        scale = f", {self.mm_per_px:.3f} mm/px" if self.mm_per_px and s["size_filter"] else ", size filter off"
-        label(big, f"crop {cw}x{ch}, ratio {self.ratio:.3f}{scale}  |  {n_ok} object(s), "
+        scale = f", {mmpp:.3f} mm/px" if mmpp and s["size_filter"] else ", size filter off"
+        label(big, f"{title + ': ' if title else ''}crop {cw}x{ch}, ratio {self.ratio:.3f}{scale}  |  {n_ok} object(s), "
                    f"{len(dets) - n_ok} rejected", (8, H - 10), 0.45, (220, 220, 220))
         m = cv2.resize(crop_mask, (W, H), interpolation=cv2.INTER_NEAREST)
         if m.ndim == 2:
             m = cv2.cvtColor(m, cv2.COLOR_GRAY2BGR)
-        label(m, f"{s['color']} mask{'s' if s['color'] == 'ALL' else ''} (what local detection sees)",
+        src = (" - Bolt HSV" if s["color"] == "ALL" and not s["niryo_presets"] else "") if camera == "bolt" else ""
+        label(m, f"{s['color']} mask{'s' if s['color'] == 'ALL' else ''}{src} (what local detection sees)",
               (8, 22), 0.5, (0, 220, 255))
         meta.update(crop_w=W, crop_h=H)
-        if self.mm_per_px:            # view px -> crop px (ch / H) -> mm
-            unit, per = "mm", self.mm_per_px * ch / H
+        if mmpp:                      # view px -> crop px (ch / H) -> mm
+            unit, per = "mm", mmpp * ch / H
         else:
             unit, per = "crop px", ch / H
         meta["panels"] = [axis_panel(0, W, H, unit, per), axis_panel(W + 4, W, H, unit, per)]
@@ -740,6 +1011,19 @@ class VisionApp:
                 "workspace_ratio": self.ratio, "mm_per_px": self.mm_per_px, "settings": last["settings"],
                 "stats": stats,
                 "robot": self.robot_info, "last_robot_detection": self.robot_detection}
+        if self.bolt is not None and self.bolt_last:      # second camera, same moment
+            b = dict(self.bolt_last)
+            for key in ("raw", "crop", "mask"):
+                if b.get(key) is not None:
+                    cv2.imwrite(str(d / f"bolt_{key}.{'jpg' if key == 'raw' else 'png'}"), b[key])
+            if last["settings"].get("view") in BOLT_VIEWS:
+                with self.cond:
+                    jpeg = self.jpeg
+                if jpeg:
+                    (d / "bolt_view.jpg").write_bytes(jpeg)
+            info["bolt"] = {k: v for k, v in self.bolt_stats.items()}
+            info["bolt_hsv"] = self.bolt_hsv
+            info["accuracy_scores"] = self.scores
         (d / "info.json").write_text(json.dumps(jsonable(info), indent=2))
         self.last_saved = str(d)
         self.log(f"Snapshot saved to {d}")
@@ -816,6 +1100,21 @@ class VisionApp:
         threading.Thread(target=run, daemon=True).start()
         return {"moving": True}
 
+    def act_save_bolt_hsv(self, p):
+        """Store the current single-colour slider values as the Bolt's thresholds for one colour."""
+        colour = str(p.get("colour", "")).upper()
+        if colour not in V.DETECT_COLOURS:
+            raise RuntimeError("Choose RED, GREEN or BLUE")
+        st = self.get_settings()
+        if st["color"] == "ALL":
+            raise RuntimeError("Pick one colour (or CUSTOM) and tune the sliders first; ALL uses fixed presets")
+        save_bolt_hsv(colour, st["hsv_min"], st["hsv_max"], st["invert_hue"],
+                      note=f"saved from NedVision ({st['color']} sliders)")
+        self.bolt_hsv = load_bolt_hsv()
+        self.log(f"Bolt HSV for {colour} saved: min {st['hsv_min']}, max {st['hsv_max']}, invert {st['invert_hue']} "
+                 f"(configs/bolt_hsv.json)")
+        return {"saved": colour, "bolt_hsv": self.bolt_hsv}
+
     def act_reconnect(self, p):
         if not self.source.is_robot:
             raise RuntimeError("Replay mode: there is no robot")
@@ -837,7 +1136,21 @@ class VisionApp:
             "last_saved": self.last_saved, "busy": self.busy, "log": list(self.logs)[-40:],
             "presets": {**V.HSV_TUNED, "ANY": V.HSV_PRESETS["ANY"]}, "niryo_presets": V.HSV_PRESETS,
             "mm_per_px": self.mm_per_px, "has_intrinsics": self.intrinsics is not None,
+            "bolt": self.bolt_stats, "bolt_hsv": self.bolt_hsv, "scores": self.scores_for_state(),
         })
+
+    def scores_for_state(self):
+        if self.bolt is None:
+            return []
+        rows = []
+        for r in self.scores:
+            cams = {}
+            for c, e in r["cams"].items():
+                comp = {k: round(v, 2) for k, v in e["components"].items() if v is not None}
+                cams[c] = {"score": round(e["score"], 1), "components": comp, "seen": e["seen"],
+                           "frames": e["frames"], "spread_mm": e["spread_mm"], "pos_mm": e["pos_mm"]}
+            rows.append({"piece": r["piece"], "best": r["best"], "diff_mm": r.get("diff_mm"), "cams": cams})
+        return rows
 
 
 def summarise(rows):
@@ -942,6 +1255,12 @@ def main():
                     help="auto: live frames from the ROS bridge (TCP fallback); tcp: TCP frames only")
     ap.add_argument("--ros-port", type=int, default=9090, help="robot's ROS bridge WebSocket port")
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--bolt", action="store_true", help="also use the Femto Bolt (second camera above the mat)")
+    ap.add_argument("--bolt-index", type=int, help="Bolt camera index (default: found by its 4K mode)")
+    ap.add_argument("--bolt-res", default="3840x2160", help="Bolt capture resolution (3840x2160 or 1920x1080)")
+    ap.add_argument("--bolt-crop", type=int, default=CROP_SHORT_PX_BOLT,
+                    help="short side of the Bolt's workspace crop in px (default %(default)s)")
+    ap.add_argument("--bolt-image", help="replay an image or folder as the Bolt (testing without the camera)")
     args = ap.parse_args()
 
     if args.demo:
@@ -954,6 +1273,23 @@ def main():
         source.stream.start()
     grab_thread = threading.Thread(target=app.grab_loop, daemon=True)
     grab_thread.start()
+    bolt_thread = None
+    if args.bolt or args.bolt_image:
+        try:
+            if args.bolt_image:
+                app.bolt = BoltImageCamera(args.bolt_image).start()
+            else:
+                from perception.bolt_camera import BoltCamera
+                bw, bh = (int(v) for v in args.bolt_res.lower().split("x"))
+                app.bolt = BoltCamera(index=args.bolt_index, width=bw, height=bh, log=app.log).start()
+            app.bolt_stats = {"enabled": True, "live": False, "label": app.bolt.label}
+            app.log(f"Second camera: {app.bolt.label}")
+            bolt_thread = threading.Thread(target=app.bolt_loop, daemon=True)
+            bolt_thread.start()
+        except Exception as e:
+            app.bolt = None
+            app.bolt_stats = {"enabled": False, "error": str(e)}
+            app.log(f"Femto Bolt not started: {e}")
     threading.Thread(target=app.status_loop, daemon=True).start()
     broker = None
     if source.is_robot and broker_available():
@@ -981,6 +1317,10 @@ def main():
         if getattr(source, "stream", None) is not None:
             source.stream.stop()
         grab_thread.join(timeout=3)   # let the frame thread leave OpenCV before exit, or the process aborts
+        if bolt_thread is not None:
+            bolt_thread.join(timeout=3)
+        if app.bolt is not None:
+            app.bolt.stop()
         if broker is not None:
             broker.stop()
         if app.recorder is not None:
@@ -1084,6 +1424,7 @@ footer b{color:var(--text);font-weight:500}
   <span class="pill"><span class="dot" id="connDot"></span><span id="srcLabel">-</span></span>
   <span class="pill" id="wsPill">workspace -</span>
   <span class="pill" id="fpsPill">- fps</span>
+  <span class="pill" id="boltPill" style="display:none"><span class="dot" id="boltDot"></span><span id="boltPillTxt">Bolt</span></span>
   <span class="spacer"></span>
   <span class="pill" id="recPill" style="display:none"><span class="dot bad"></span>REC</span>
   <button class="btn" id="pauseBtn" title="Freeze the frame. Sliders still apply (Space)">Pause</button>
@@ -1101,6 +1442,9 @@ footer b{color:var(--text);font-weight:500}
       <button class="tab" data-view="mask">Mask<kbd>5</kbd></button>
       <button class="tab" data-view="edges">Edges<kbd>6</kbd></button>
       <button class="tab" data-view="split">Split<kbd>7</kbd></button>
+      <button class="tab boltTab" data-view="bolt" title="Femto Bolt camera: markers, workspace and detections">Bolt<kbd>8</kbd></button>
+      <button class="tab boltTab" data-view="bolt_ws" title="Femto Bolt workspace crop and mask">Bolt workspace<kbd>9</kbd></button>
+      <button class="tab boltTab" data-view="compare" title="Both workspaces with each piece's accuracy score">Compare<kbd>0</kbd></button>
       <span class="spacer"></span>
       <label class="check" style="margin:0 6px"><input type="checkbox" id="gridChk">Grid <kbd style="font:10px var(--mono);color:var(--mute)">G</kbd></label>
       <label class="check" style="margin:0 6px" title="x/y axes on every view: camera pixels, or mm on the Workspace view (A)"><input type="checkbox" id="axesChk">Axes <kbd style="font:10px var(--mono);color:var(--mute)">A</kbd></label>
@@ -1188,6 +1532,20 @@ footer b{color:var(--text);font-weight:500}
       </div>
     </details>
 
+    <details open id="scorePanel">
+      <summary>Cameras &amp; accuracy score <span class="badge pill" id="scoreBadge">Bolt off</span></summary>
+      <div class="body">
+        <div class="kv" id="boltKv"></div>
+        <table style="margin-top:8px"><thead><tr><th>piece</th><th>pick</th><th>wrist</th><th>bolt</th><th>apart</th></tr></thead><tbody id="scoreBody"></tbody></table>
+        <div class="note">Accuracy score 0-100 per piece and camera over the last 8 frames (<code>perception/scoring.py</code>): shape vote, size match, mask solidity, colour margin, exposure, stability, resolution, combined as a weighted geometric mean. Hover a score for its parts. <b>pick</b> = the camera <code>runTrials.py --perception dual</code> would use. <b>apart</b> = how far the two cameras place the same piece.</div>
+        <div class="row">
+          <select id="boltHsvColour" title="colour to store the current sliders for"><option>RED</option><option>GREEN</option><option>BLUE</option></select>
+          <button class="btn small" id="saveBoltHsv" title="Store the current H/S/V sliders as the Bolt's threshold for this colour (configs/bolt_hsv.json)">Save sliders as Bolt HSV</button>
+        </div>
+        <div class="note">Tuning the Bolt's colours: choose one colour in Colour threshold, open <b>Bolt workspace</b> (9), move the sliders until the mask covers the pieces of that colour and nothing else, then save it here. Used by NedVision's ALL mode for the Bolt and by <code>--perception bolt/dual</code>.</div>
+      </div>
+    </details>
+
     <details>
       <summary>Simulated degradation <span class="badge pill" id="degBadge">off</span></summary>
       <div class="body">
@@ -1202,8 +1560,9 @@ footer b{color:var(--text);font-weight:500}
           <div class="ctl"><label>Blur <b></b></label><input type="range" min="0" max="15" step="1" data-k="deg_blur"></div>
           <div class="ctl"><label>Noise sigma <b></b></label><input type="range" min="0" max="50" step="1" data-k="deg_noise"></div>
         </div>
+        <label class="check"><input type="checkbox" data-k="bolt_deg_rec">Apply degradation and recovery to the Bolt too</label>
         <div class="row"><button class="btn small" data-reset="degradation">Reset degradation</button></div>
-        <div class="note warn">Software only: affects this GUI's local pipeline, not the robot's own detection.</div>
+        <div class="note warn">Software only: affects this GUI's local pipeline, not the robot's own detection. A simulated shadow is drawn in each image's own pixels, so on the Bolt it is not the same physical shadow.</div>
       </div>
     </details>
 
@@ -1557,14 +1916,17 @@ $("repBtn").onclick = () => {
   action("repeat", Object.assign(rdParams(), {n: +$("repN").value || 20})).then(() => refresh()).catch(() => {});
 };
 for (const [id, out] of [["cb", "cbV"], ["cc", "ccV"], ["cs", "csV"]]) { $(id).oninput = () => $(out).textContent = (+$(id).value).toFixed(2); $(id).oninput(); }
+$("saveBoltHsv").onclick = () => action("save_bolt_hsv", {colour: $("boltHsvColour").value})
+  .then(j => flash("Bolt HSV saved for " + j.saved + " (configs/bolt_hsv.json)")).catch(() => {});
 $("camApply").onclick = () => action("camera", {brightness: +$("cb").value, contrast: +$("cc").value, saturation: +$("cs").value}).catch(() => {});
 $("camReset").onclick = () => { for (const id of ["cb", "cc", "cs"]) { $(id).value = 1; $(id).oninput(); } $("camApply").onclick(); };
 
 document.addEventListener("keydown", (e) => {
   if (e.target.tagName === "INPUT" && e.target.type !== "range" && e.target.type !== "checkbox") return;
   if (e.target.tagName === "SELECT" || e.metaKey || e.ctrlKey || e.altKey) return;
-  const views = ["camera", "processed", "markers", "workspace", "mask", "edges", "split"];
+  const views = ["camera", "processed", "markers", "workspace", "mask", "edges", "split"];   // 8, 9, 0: Bolt views
   if (e.key >= "1" && e.key <= "7") { setView(views[+e.key - 1]); e.preventDefault(); }
+  else if (e.key === "8" || e.key === "9" || e.key === "0") { setView({"8": "bolt", "9": "bolt_ws", "0": "compare"}[e.key]); e.preventDefault(); }
   else if (e.key === " ") { $("pauseBtn").onclick(); e.preventDefault(); }
   else if (e.key === "s" || e.key === "S") $("snapBtn").onclick();
   else if (e.key === "r" || e.key === "R") $("recBtn").onclick();
@@ -1681,6 +2043,8 @@ function render() {
       ? `<tr><td>${d.id}</td><td style="color:${sw[d.color] || "inherit"}">${esc(d.color)}</td><td>${esc(d.shape)}</td><td>${d.votes}/3</td><td>${fmt(d.x_rel, 3)}</td><td>${fmt(d.y_rel, 3)}</td><td>${sz(d)}</td></tr>`
       : `<tr style="color:var(--mute)"><td>-</td><td>${esc(d.color)}</td><td colspan="5" style="text-align:left">${esc(d.reason)}</td></tr>`).join("")
     : `<tr><td colspan="7" style="text-align:center;color:var(--mute)">${st.workspace_ok ? "nothing above min area" : "no workspace crop"}</td></tr>`;
+  // second camera and accuracy scores
+  renderBolt();
   // undistort only with intrinsics
   $("undistRow").style.opacity = S.has_intrinsics ? 1 : 0.4;
   $("undistRow").querySelector("input").disabled = !S.has_intrinsics;
@@ -1689,6 +2053,45 @@ function render() {
   lg.textContent = (S.log || []).join("\n");
   if (atBottom) lg.scrollTop = lg.scrollHeight;
   $("savedNote").textContent = S.last_saved ? "Last saved: " + S.last_saved : "Snapshots and recordings go to data/gui/";
+}
+
+function scoreCell(e) {
+  if (!e) return `<td style="color:var(--mute)">-</td>`;
+  const c = e.score >= 80 ? "var(--ok)" : e.score >= 60 ? "var(--warn)" : "var(--bad)";
+  const parts = Object.entries(e.components).filter(([k]) => !["clipped", "dark", "px_per_mm"].includes(k))
+    .map(([k, v]) => `${k} ${Number(v).toFixed(2)}`).join("\n");
+  const extra = `\nseen ${e.seen}/${e.frames} frames` + (e.spread_mm !== null && e.spread_mm !== undefined ? `, spread ${Number(e.spread_mm).toFixed(2)} mm` : "")
+    + (e.pos_mm ? `\nat ${fmt(e.pos_mm[0])}, ${fmt(e.pos_mm[1])} mm` : "");
+  return `<td style="color:${c}" title="${esc(parts + extra)}">${fmt(e.score, 0)}</td>`;
+}
+function renderBolt() {
+  const b = S.bolt || {}, on = !!b.enabled;
+  for (const t of document.querySelectorAll(".boltTab")) t.style.opacity = on ? 1 : 0.45;
+  $("boltPill").style.display = on || b.error ? "" : "none";
+  $("boltDot").className = "dot " + (on && b.live ? "ok" : on ? "warn" : "bad");
+  $("boltPillTxt").textContent = on ? `Bolt ${fmt(b.fps, 0)} fps` : "Bolt off";
+  $("saveBoltHsv").disabled = !on;
+  if (!on) {
+    $("scoreBadge").innerHTML = warnTxt("Bolt off");
+    kv($("boltKv"), [["Femto Bolt", b.error ? bad(esc(b.error.slice(0, 70))) : "start NedVision with --bolt"]]);
+    $("scoreBody").innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--mute)">needs the second camera</td></tr>`;
+    return;
+  }
+  const ks = b.keystone;
+  kv($("boltKv"), [
+    ["Bolt", esc(b.label || "-")],
+    ["capture", b.width ? `${b.width}x${b.height}, ${fmt(b.fps, 1)} fps, proc ${fmt(b.proc_ms, 0)} ms` : "-"],
+    ["workspace", b.workspace_ok ? ok("found") : bad(`not found (${b.markers_found ?? 0} markers)`)],
+    ["tilt (keystone)", ks === null || ks === undefined ? "-" : (ks < 0.10 ? fmt(100 * ks, 0) + " %" : warnTxt(fmt(100 * ks, 0) + " %"))],
+    ["resolution", b.px_per_mm ? `${fmt(b.px_per_mm, 2)} px/mm (crop ${fmt(b.mm_per_px, 3)} mm/px)` : warnTxt("needs mm/px from the robot")],
+    ["brightness / clipped", `${fmt(b.brightness, 0)} / ${fmt(100 * (b.clipped || 0), 1)} %`],
+    ["colour thresholds", esc(b.hsv_source || "-")],
+  ]);
+  const rows = S.scores || [];
+  const nBolt = rows.filter(r => r.best === "bolt" && r.cams.wrist).length, nBoth = rows.filter(r => r.cams.wrist && r.cams.bolt).length;
+  $("scoreBadge").textContent = rows.length ? `${rows.length} piece(s), Bolt better on ${nBolt}/${nBoth}` : "no pieces";
+  $("scoreBody").innerHTML = rows.length ? rows.map(r => `<tr><td>${esc(r.piece)}</td><td>${esc(r.best)}</td>${scoreCell(r.cams.wrist)}${scoreCell(r.cams.bolt)}<td>${r.diff_mm !== undefined && r.diff_mm !== null ? fmt(r.diff_mm, 1) + " mm" : "-"}</td></tr>`).join("")
+    : `<tr><td colspan="5" style="text-align:center;color:var(--mute)">no pieces seen in the last frames</td></tr>`;
 }
 
 let firstState = true;

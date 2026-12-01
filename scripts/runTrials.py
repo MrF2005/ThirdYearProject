@@ -8,6 +8,15 @@ e.g. "red square", "blue circle", "green" (any shape), "circle" (any colour) or 
 Enter repeats the last target, q quits. Works with --perception robot or local.
     python3 scripts/runTrials.py -i --condition scene_5pieces --speed 50
     python3 scripts/runTrials.py -i --condition scene_5pieces --speed 50 --perception local
+
+Second camera (Orbbec Femto Bolt above the mat, added 1 Dec 2026):
+    --perception bolt   local detection on the Bolt's frames only (BoltPerception)
+    --perception dual   both cameras look; each piece gets an accuracy score per camera and the
+                        pick uses the camera with the higher score (DualPerception). Scores, both
+                        cameras' estimates and the outcome go to logs/dual/<date>.jsonl.
+    python3 scripts/runTrials.py --trials 10 --condition dual_baseline --shape square --color red --speed 50 --perception dual
+Options: --bolt-res 3840x2160 (default) or 1920x1080, --bolt-index N (default: found by its 4K mode),
+--frames 5 (frames per camera per detection), --min-score 0 (dual: refuse to pick below this score).
 """
 import argparse
 import csv
@@ -98,14 +107,47 @@ def matches(det, shape, colours):
     return (shape == "any" or got_shape == shape) and (colours[0] == "any" or got_colour == colours[0])
 
 
+def start_bolt(args):
+    from perception.bolt_camera import BoltCamera
+    w, h = (int(v) for v in args.bolt_res.lower().split("x"))
+    return BoltCamera(index=args.bolt_index, width=w, height=h).start()
+
+
+def log_dual(perception, row, args):
+    """One JSON line per trial with everything the dual perception measured, plus the outcome."""
+    from perception.dual_perception import log_trial
+    log_trial(perception, row, args.perception, args.frames)
+
+
 def run(robot, args):
     ensure_ready(robot, args.workspace)
+    camera = None
     if args.perception == "local":
         perception = LocalPerception(robot, args.workspace, args.shape, args.color, args.height_offset,
                                      tolerance=args.size_tol)
         print(perception.describe())
+    elif args.perception in ("bolt", "dual"):
+        camera = start_bolt(args)
+        if args.perception == "bolt":
+            from perception.bolt_perception import BoltPerception
+            perception = BoltPerception(robot, args.workspace, camera, args.shape, args.color,
+                                        args.height_offset, tolerance=args.size_tol)
+        else:
+            from perception.dual_perception import DualPerception
+            perception = DualPerception(robot, args.workspace, camera, args.shape, args.color,
+                                        args.height_offset, tolerance=args.size_tol, frames=args.frames,
+                                        min_score=args.min_score)
+        print(perception.describe())
     else:
         perception = Perception(robot, args.workspace, args.shape, args.color, args.height_offset)
+    try:
+        trials(robot, args, perception)
+    finally:
+        if camera is not None:
+            camera.stop()
+
+
+def trials(robot, args, perception):
     logic = TaskLogic(args.dx, args.dy)
     execution = Executor(robot, args.speed)
 
@@ -135,6 +177,8 @@ def run(robot, args):
                    "shape_filter": shape, "color_filter": "+".join(colours),
                    "found": 0, "success": "", "notes": ""}
             t_start = time.time()
+            if hasattr(perception, "last_report"):
+                perception.last_report = None
             try:
                 execution.go_to_observation()          # execution
                 det = perception.detect()              # perception
@@ -170,6 +214,7 @@ def run(robot, args):
                     row["notes"] = (row["notes"] + " " + note).strip()
                 writer.writerow(row)
                 f.flush()
+                log_dual(perception, row, args)
     rows = [r for r in csv.DictReader(RESULTS_FILE.open())
             if r["condition"] == args.condition and r["success"] != ""]
     if rows:
@@ -198,9 +243,15 @@ def main():
     ap.add_argument("--speed", type=int, default=100)
     ap.add_argument("--dx", type=float, default=0.0)
     ap.add_argument("--dy", type=float, default=-4)
-    ap.add_argument("--perception", choices=["robot", "local"], default="robot",
-                    help="robot: Niryo onboard detection; local: detection on this Mac with the size filter")
-    ap.add_argument("--size-tol", type=float, default=0.20, help="local only: +/- fraction on piece size")
+    ap.add_argument("--perception", choices=["robot", "local", "bolt", "dual"], default="robot",
+                    help="robot: Niryo onboard detection; local: detection on this Mac with the size filter; "
+                         "bolt: local detection on the Femto Bolt; dual: both cameras, pick with the higher "
+                         "accuracy score")
+    ap.add_argument("--size-tol", type=float, default=0.20, help="local/bolt/dual: +/- fraction on piece size")
+    ap.add_argument("--bolt-res", default="3840x2160", help="bolt/dual: Bolt capture resolution")
+    ap.add_argument("--bolt-index", type=int, help="bolt/dual: camera index (default: found by its 4K mode)")
+    ap.add_argument("--frames", type=int, default=5, help="dual: frames per camera for each detection")
+    ap.add_argument("--min-score", type=float, default=0.0, help="dual: do not pick below this accuracy score")
     args = ap.parse_args()
     if args.trials is None:
         args.trials = UNLIMITED if args.interactive else 10

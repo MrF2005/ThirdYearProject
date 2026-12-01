@@ -1,0 +1,512 @@
+"""Pick test of local perception on every colour and shape (red, green, blue x square, circle).
+
+Works through a test matrix of pieces x positions (x angles for squares, if given), one or more
+picks per cell. It uses the same layers as runTrials.py --perception local (LocalPerception ->
+TaskLogic -> Executor) and appends to results.csv in the same format, so nothing in runTrials.py
+changes. Each row's condition is
+
+    <condition>_<position>_<colour>_<shape>[_a<angle>]      e.g. local_all_m1_red_square
+
+which matches the 20 Nov position check (pos_<position>_<piece>), so cells can be filtered later.
+
+Before each pick it also looks at the scene WITHOUT a colour or shape filter, so a piece that is
+picked but would have been read as another colour or shape still shows up. The notes column gets
+"seen ok: ...", "seen WRONG: ..." or "seen none: ..." for that check.
+
+Scenes:
+  --scene single (default)  only the target piece on the mat: tests detection + grip per piece
+  --scene all               all six pieces on the mat: the filter has to pick the right one out
+
+Usage (project root, venv on, robot_server.py running, recalibrated this session):
+    python3 scripts/test_local_all.py                              # 6 pieces x 5 positions, 1 pick each (30)
+    python3 scripts/test_local_all.py --positions centre --trials 3   # 6 pieces x 3 at the centre (18)
+    python3 scripts/test_local_all.py --angles 0 45                # squares at 0 and 45 degrees too
+    python3 scripts/test_local_all.py --scene all --condition local_all6
+    python3 scripts/test_local_all.py --order random --seed 1      # randomised order
+    python3 scripts/test_local_all.py --resume                     # carry on: skip cells already done
+    python3 scripts/test_local_all.py --summary                    # summary from results.csv only, no robot
+
+Second camera (added 1 Dec 2026): --perception bolt runs the same test with the Femto Bolt's
+detection, --perception dual with both cameras (pick with the higher accuracy score; scores and
+both estimates also go to logs/dual/<date>.jsonl). Give dual runs their own --condition, e.g.
+    python3 scripts/test_local_all.py --perception dual --condition dual_all
+
+At each prompt: Enter = go, s = skip this cell, q = quit. After a pick: y / n / s (s = exclude the
+trial, e.g. a hand over a marker; it is logged but not counted).
+"""
+import argparse
+import csv
+import json
+import math
+import os
+import random
+import re
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+# Run from the project root so the layer packages import and data paths resolve (as runTrials.py).
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+os.chdir(ROOT)
+
+RESULTS_FILE = Path("results.csv")
+SESSIONS_DIR = Path("logs/test_local_all")
+# Same columns, same order as runTrials.py, so the rows sit in the same results.csv.
+FIELDS = ["timestamp", "condition", "workspace", "trial", "shape_filter", "color_filter",
+          "found", "found_shape", "found_color", "est_x_mm", "est_y_mm", "est_z_mm",
+          "est_yaw_deg", "detect_s", "total_s", "success", "notes"]
+
+COLOURS = ("red", "green", "blue")
+SHAPES = ("square", "circle")
+ALL_PIECES = [f"{c}_{s}" for s in SHAPES for c in COLOURS]
+POSITIONS = {
+    "centre": "the centre of the mat",
+    "m1": "near marker 1 (about 4-5 cm in from it)",
+    "m2": "near marker 2 (about 4-5 cm in from it)",
+    "m3": "near marker 3 (about 4-5 cm in from it)",
+    "m4": "near marker 4 (about 4-5 cm in from it)",
+}
+FAIL_CODES = {"d": "detected in the wrong place", "s": "slipped", "o": "gripped off-centre",
+              "k": "knocked or pushed", "c": "collision or motion error", "x": "other"}
+
+
+# ------------------------------------------------------------------------------ the test matrix
+
+def build_cells(pieces, positions, angles):
+    """One cell per piece x position (x angle for squares). Circles ignore angles."""
+    cells = []
+    for piece in pieces:
+        colour, shape = piece.split("_")
+        for pos in positions:
+            for ang in (angles if (angles and shape == "square") else [None]):
+                cells.append({"piece": piece, "colour": colour, "shape": shape, "position": pos, "angle": ang})
+    return cells
+
+
+def condition_for(base, cell):
+    cond = f"{base}_{cell['position']}_{cell['colour']}_{cell['shape']}"
+    return cond + (f"_a{cell['angle']}" if cell["angle"] is not None else "")
+
+
+def parse_condition(base, cond):
+    """Inverse of condition_for: dict with position, colour, shape, angle, or None if not ours."""
+    m = re.fullmatch(re.escape(base) + r"_(\w+?)_(red|green|blue)_(square|circle)(?:_a(-?\d+))?", cond)
+    if not m:
+        return None
+    return {"position": m.group(1), "colour": m.group(2), "shape": m.group(3),
+            "angle": int(m.group(4)) if m.group(4) is not None else None}
+
+
+def read_rows():
+    if not RESULTS_FILE.exists():
+        return []
+    with RESULTS_FILE.open(newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def done_counts(base):
+    """{condition: number of counted trials (success 0 or 1)} already in results.csv."""
+    counts = {}
+    for r in read_rows():
+        if r.get("condition", "").startswith(base + "_") and r.get("success", "") != "":
+            counts[r["condition"]] = counts.get(r["condition"], 0) + 1
+    return counts
+
+
+def check_header():
+    """Refuse to append if results.csv has different columns (would corrupt the file)."""
+    if not RESULTS_FILE.exists():
+        return
+    with RESULTS_FILE.open(newline="") as f:
+        header = next(csv.reader(f), [])
+    if header != FIELDS:
+        sys.exit(f"results.csv has different columns from runTrials.py's:\n  {header}\n"
+                 f"Not appending. Expected:\n  {FIELDS}")
+
+
+# ------------------------------------------------------------------------------ prompts
+
+def ask_success():
+    while True:
+        a = input("  Pick successful? [y]es / [n]o / [s]kip (exclude this trial): ").strip().lower()
+        if a in ("y", "n", "s"):
+            return {"y": 1, "n": 0, "s": ""}[a]
+
+
+def ask_fail_code():
+    keys = ", ".join(f"{k} = {v}" for k, v in FAIL_CODES.items())
+    a = input(f"  What went wrong? ({keys}; Enter to skip): ").strip().lower()
+    return FAIL_CODES.get(a[:1], "") if a else ""
+
+
+def placement_text(cell, scene):
+    piece = f"{cell['colour'].upper()} {cell['shape'].upper()}"
+    where = POSITIONS.get(cell["position"], cell["position"])
+    if cell["shape"] == "square":
+        turn = "aligned with the mat edges" if not cell["angle"] else f"turned about {cell['angle']} degrees"
+        where += f", {turn}"
+    if scene == "all":
+        return (f"{piece} at {where}. The other five pieces on the mat, at least 1 cm away from it "
+                "and from each other.")
+    return f"{piece} at {where}. Nothing else on the mat."
+
+
+# ------------------------------------------------------------------------------ one trial
+
+def describe_dets(dets):
+    return ", ".join(f"{d['color']} {d['shape']} {d['votes']}/3" for d in dets)
+
+
+def unfiltered_check(lp, cell, scene):
+    """Classify the scene with no colour/shape filter. Returns the note text ('seen ok: ...').
+
+    Dual perception: each camera is checked; 'seen ok' if at least one camera classifies the scene
+    right (the pick can use either), with each camera's result after it ('wrist wrong: ... / bolt
+    right: ...'), so the summary's 'unfiltered ok' still counts one tag per trial."""
+    cams = getattr(lp, "cams", None)
+    if not cams:
+        return _unfiltered_one(lp, cell, scene)
+    results = {name: _unfiltered_one(cam, cell, scene) for name, cam in cams.items()}
+    if any(r.startswith("seen ok") for r in results.values()):
+        tag = "seen ok"
+    elif all(r.startswith("seen none") for r in results.values()):
+        tag = "seen none"
+    else:
+        tag = "seen WRONG"
+    detail = " / ".join(f"{name} " + r.replace("seen ok", "right").replace("seen WRONG", "wrong")
+                        .replace("seen none", "none") for name, r in results.items())
+    return f"{tag}: {detail}"
+
+
+def _unfiltered_one(lp, cell, scene):
+    """unfiltered_check() for one camera's perception (LocalPerception or BoltPerception)."""
+    lp.set_target("any", ["any"])
+    crop, err = lp.grab_crop()
+    if crop is None:
+        return f"seen none: {err}"
+    accepted = [d for d in lp.find(crop) if d["ok"]]
+    want = (cell["colour"].upper(), cell["shape"].upper())
+    hits = [d for d in accepted if (d["color"], d["shape"]) == want]
+    if not accepted:
+        return "seen none: no accepted blobs"
+    if scene == "single":
+        ok = len(accepted) == 1 and len(hits) == 1
+    else:
+        ok = len(hits) == 1
+    tag = "seen ok" if ok else "seen WRONG"
+    extra = f" ({len(accepted)} accepted)" if scene == "all" else ""
+    return f"{tag}: {describe_dets(hits if (ok and scene == 'all') else accepted)}{extra}"
+
+
+def run_trial(robot, lp, logic, execution, cell, trial, args, session_id, writer, f):
+    colour, shape = cell["colour"], cell["shape"]
+    cond = condition_for(args.condition, cell)
+    row = {"timestamp": datetime.now().isoformat(timespec="seconds"), "condition": cond,
+           "workspace": args.workspace, "trial": trial, "shape_filter": shape, "color_filter": colour,
+           "found": 0, "success": "", "notes": ""}
+    extra = []
+    t_start = time.time()
+    stop = False
+    if hasattr(lp, "last_report"):
+        lp.last_report = None
+    try:
+        execution.go_to_observation()
+        if args.settle:
+            time.sleep(args.settle)
+        seen = unfiltered_check(lp, cell, args.scene)
+        print(f"  Unfiltered: {seen}")
+        lp.set_target(shape, [colour])
+        det = lp.detect()                       # the same call runTrials.py makes
+        row["detect_s"] = det.detect_s
+        row["found"] = int(det.found)
+        plan = logic.decide(det)
+        if plan is None:
+            print("  No object detected." + (f" ({det.note})" if det.note else ""))
+            row["success"] = 0
+            row["notes"] = (f"[{args.perception}] not detected " + det.note).strip()
+        else:
+            row.update(found_shape=det.shape, found_color=det.color,
+                       est_x_mm=round(det.x * 1000, 1), est_y_mm=round(det.y * 1000, 1),
+                       est_z_mm=round(det.z * 1000, 1), est_yaw_deg=round(det.yaw * 57.29578, 1),
+                       notes=(f"[{args.perception}] " + plan.note + (" | " + det.note if det.note else "")).strip())
+            print(f"  Detected {det.color} {det.shape} at "
+                  f"({row['est_x_mm']}, {row['est_y_mm']}, {row['est_z_mm']}) mm")
+            execution.pick_and_place(plan)
+            execution.go_to_observation()
+            row["success"] = ask_success()
+            if row["success"] == 0:
+                code = ask_fail_code()
+                if code:
+                    extra.append(f"fail: {code}")
+        extra.append(seen)
+    except KeyboardInterrupt:
+        print("\n  Interrupted: this trial is logged as excluded.")
+        row["success"], stop = "", True
+        extra.append("interrupted")
+    except Exception as e:
+        print(f"  ERROR: {e}")
+        row["success"] = 0
+        row["notes"] = (row["notes"] + f" error: {e}").strip()
+        try:
+            robot.clear_collision_detected()    # otherwise the next move is refused
+        except Exception:
+            pass
+    finally:
+        row["total_s"] = round(time.time() - t_start, 2)
+        try:
+            note = "" if stop else input("  Optional note (Enter to skip): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            note, stop = "", True           # Ctrl+C here still logs the trial, then stops
+        tail = " | ".join(extra + [f"test_local_all {session_id}"] + ([note] if note else []))
+        row["notes"] = (row["notes"] + " | " + tail).strip(" |")
+        writer.writerow(row)
+        f.flush()
+        if args.perception == "dual":
+            from perception.dual_perception import log_trial
+            log_trial(lp, row, args.perception, args.frames)
+    return stop
+
+
+# ------------------------------------------------------------------------------ summary
+
+def wilson(k, n, z=1.96):
+    """95 % Wilson interval for k successes out of n, as percentages."""
+    if n == 0:
+        return (0.0, 0.0)
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return (100 * max(0.0, c - h), 100 * min(1.0, c + h))
+
+
+SIZE_RE = re.compile(r"(RED|GREEN|BLUE) (SQUARE|CIRCLE) ([\d.]+)x([\d.]+) mm ok")
+ANGLE_RE = re.compile(r"angle ([+-]?[\d.]+) deg")
+
+
+def summarise(base, session=None):
+    rows = []
+    for r in read_rows():
+        cell = parse_condition(base, r.get("condition", ""))
+        if cell is None or (session and f"test_local_all {session}" not in r.get("notes", "")):
+            continue
+        r.update(cell)
+        rows.append(r)
+    title = f"condition '{base}'" + (f", session {session}" if session else ", all sessions")
+    if not rows:
+        print(f"\nNo rows for {title} in {RESULTS_FILE}.")
+        return 0
+    counted = [r for r in rows if r["success"] != ""]
+    excluded = len(rows) - len(counted)
+    print(f"\n{'=' * 78}\nSUMMARY  {title}: {len(counted)} counted trials"
+          + (f", {excluded} excluded" if excluded else "") + f"\n{'=' * 78}")
+
+    def line(label, rs):
+        n = len(rs)
+        k = sum(int(r["success"]) for r in rs)
+        found = sum(int(r["found"] or 0) for r in rs)
+        seen_ok = sum("seen ok" in r["notes"] for r in rs)
+        seen_n = sum(("seen ok" in r["notes"]) or ("seen WRONG" in r["notes"]) or ("seen none" in r["notes"])
+                     for r in rs)
+        sizes = [((float(m.group(3)) + float(m.group(4))) / 2) for r in rs
+                 for m in [SIZE_RE.search(r["notes"])] if m]
+        lo, hi = wilson(k, n)
+        size = f"{sum(sizes) / len(sizes):5.1f}" if sizes else "    -"
+        seen = f"{seen_ok}/{seen_n}" if seen_n else "-"
+        print(f"  {label:16s} {k:3d}/{n:<3d} {100 * k / n if n else 0:5.0f}%  [{lo:3.0f}-{hi:3.0f}]"
+              f"   found {found}/{n:<3d} unfiltered ok {seen:>7s}   size {size} mm")
+
+    print(f"  {'piece':16s} picked     %   95% CI")
+    for piece in ALL_PIECES:
+        rs = [r for r in counted if f"{r['colour']}_{r['shape']}" == piece]
+        if rs:
+            line(piece.replace("_", " "), rs)
+    print()
+    positions = [p for p in list(POSITIONS) + sorted({r["position"] for r in counted}) if
+                 any(r["position"] == p for r in counted)]
+    for pos in dict.fromkeys(positions):
+        line(f"at {pos}", [r for r in counted if r["position"] == pos])
+    angles = sorted({r["angle"] for r in counted if r["angle"] is not None})
+    if angles:
+        print()
+        for a in angles:
+            line(f"squares at {a} deg", [r for r in counted if r["angle"] == a])
+    print()
+    line("TOTAL", counted)
+
+    # piece x position grid
+    pos_list = list(dict.fromkeys(positions))
+    print(f"\n  {'':14s}" + "".join(f"{p:>9s}" for p in pos_list))
+    for piece in ALL_PIECES:
+        cells = []
+        for p in pos_list:
+            rs = [r for r in counted if f"{r['colour']}_{r['shape']}" == piece and r["position"] == p]
+            cells.append(f"{sum(int(r['success']) for r in rs)}/{len(rs)}" if rs else "-")
+        if any(c != "-" for c in cells):
+            print(f"  {piece.replace('_', ' '):14s}" + "".join(f"{c:>9s}" for c in cells))
+
+    fails = {}
+    for r in counted:
+        m = re.search(r"fail: ([^|]+)", r["notes"])
+        if m:
+            fails[m.group(1).strip()] = fails.get(m.group(1).strip(), 0) + 1
+        elif r["found"] in ("0", 0, ""):
+            fails["not detected"] = fails.get("not detected", 0) + 1
+        elif "error:" in r["notes"]:
+            fails["error"] = fails.get("error", 0) + 1
+    if fails:
+        print("\n  Failures: " + ", ".join(f"{k} {v}" for k, v in sorted(fails.items(), key=lambda kv: -kv[1])))
+    wrong = [r for r in counted if "seen WRONG" in r["notes"] or "seen none" in r["notes"]]
+    for r in wrong[:10]:
+        m = re.search(r"seen (WRONG|none): ([^|]+)", r["notes"])
+        print(f"  unfiltered check, {r['colour']} {r['shape']} at {r['position']}: {m.group(0).strip() if m else ''}")
+    return len(rows)
+
+
+# ------------------------------------------------------------------------------ main
+
+def main():
+    ap = argparse.ArgumentParser(description="Pick test of local perception on every colour and shape")
+    ap.add_argument("--host", default="10.30.18.12")
+    ap.add_argument("--workspace", default="Test_2")
+    ap.add_argument("--condition", default="local_all", help="prefix for the condition labels (default local_all)")
+    ap.add_argument("--pieces", nargs="+", default=ALL_PIECES, choices=ALL_PIECES)
+    ap.add_argument("--positions", nargs="+", default=list(POSITIONS),
+                    help="where to place each piece: centre m1 m2 m3 m4 (default all five)")
+    ap.add_argument("--angles", nargs="+", type=int,
+                    help="square rotations to test in degrees, e.g. 0 45 (default: aligned only)")
+    ap.add_argument("--trials", type=int, default=1, help="picks per cell (default 1)")
+    ap.add_argument("--scene", choices=["single", "all"], default="single",
+                    help="single: only the target on the mat; all: all six pieces on the mat")
+    ap.add_argument("--order", choices=["grouped", "random"], default="grouped",
+                    help="grouped: piece by piece (fewest swaps); random: shuffled (use --seed)")
+    ap.add_argument("--seed", type=int, help="seed for --order random (logged, so the order can be repeated)")
+    ap.add_argument("--resume", action="store_true", help="skip cells that already have --trials counted rows")
+    ap.add_argument("--summary", action="store_true", help="print the summary from results.csv and exit")
+    ap.add_argument("--speed", type=int, default=50)
+    ap.add_argument("--dx", type=float, default=0.0)
+    ap.add_argument("--dy", type=float, default=-4)
+    ap.add_argument("--height-offset", type=float, default=-0.0055)
+    ap.add_argument("--size-tol", type=float, default=0.20)
+    ap.add_argument("--settle", type=float, default=0.0, help="seconds to wait at the observation pose")
+    ap.add_argument("--lighting", help="lighting and conditions (asked for if not given)")
+    ap.add_argument("--perception", choices=["local", "bolt", "dual"], default="local",
+                    help="local: wrist camera (default); bolt: Femto Bolt; dual: both, higher accuracy score picks")
+    ap.add_argument("--bolt-res", default="3840x2160", help="bolt/dual: Bolt capture resolution")
+    ap.add_argument("--bolt-index", type=int, help="bolt/dual: camera index (default: found by its 4K mode)")
+    ap.add_argument("--frames", type=int, default=5, help="dual: frames per camera for each detection")
+    ap.add_argument("--min-score", type=float, default=0.0, help="dual: do not pick below this accuracy score")
+    args = ap.parse_args()
+
+    if args.summary:
+        summarise(args.condition)
+        return
+    unknown = [p for p in args.positions if p not in POSITIONS]
+    if unknown:
+        print(f"Note: unknown position name(s) {unknown}; they will be shown as typed.")
+    check_header()
+
+    cells = build_cells(args.pieces, args.positions, args.angles)
+    plan = [(c, t) for c in cells for t in range(1, args.trials + 1)]
+    if args.resume:
+        done = done_counts(args.condition)
+        plan = [(c, t) for c, t in plan if t > done.get(condition_for(args.condition, c), 0)]
+    if args.order == "random":
+        if args.seed is None:
+            args.seed = random.randrange(10 ** 6)
+        random.Random(args.seed).shuffle(plan)
+    if not plan:
+        print(f"Nothing left to run for '{args.condition}' (all cells done).")
+        summarise(args.condition)
+        return
+
+    session_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+    print(f"Local perception test, session {session_id}: {len(plan)} pick(s) planned "
+          f"({len(cells)} cells x {args.trials}{', resumed' if args.resume else ''}), scene '{args.scene}', "
+          f"order {args.order}{f' (seed {args.seed})' if args.order == 'random' else ''}.")
+    if any(c["colour"] == "red" and c["position"] == "m3" for c, _ in plan):
+        print("Note: in daylight with the blinds open, red pieces near marker 3 lose their colour "
+              "(reflection, 18 Nov). Record the blinds in the lighting field.")
+    lighting = args.lighting if args.lighting is not None else \
+        input("Lighting and conditions (e.g. 'ceiling lights, blinds closed, 15:10'): ").strip()
+
+    from execution.connection import connect
+    from execution import Executor, ensure_ready
+    from perception import LocalPerception
+    from task_logic import TaskLogic
+
+    robot = connect(args.host)
+    stopped = False
+    camera = None
+    try:
+        ensure_ready(robot, args.workspace)
+        if args.perception == "local":
+            lp = LocalPerception(robot, args.workspace, height_offset=args.height_offset, tolerance=args.size_tol)
+        else:
+            from perception.bolt_camera import BoltCamera
+            w, h = (int(v) for v in args.bolt_res.lower().split("x"))
+            camera = BoltCamera(index=args.bolt_index, width=w, height=h).start()
+            if args.perception == "bolt":
+                from perception.bolt_perception import BoltPerception
+                lp = BoltPerception(robot, args.workspace, camera, height_offset=args.height_offset,
+                                    tolerance=args.size_tol)
+            else:
+                from perception.dual_perception import DualPerception
+                lp = DualPerception(robot, args.workspace, camera, height_offset=args.height_offset,
+                                    tolerance=args.size_tol, frames=args.frames, min_score=args.min_score)
+        print(lp.describe())
+        logic = TaskLogic(args.dx, args.dy)
+        execution = Executor(robot, args.speed)
+
+        SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+        info = {"session_id": session_id, "started": datetime.now().isoformat(timespec="seconds"),
+                "args": vars(args), "lighting": lighting, "host": args.host,
+                "workspace_ratio": lp.ratio, "ws_short_mm": round(lp.ws_short_mm, 2),
+                "mm_per_px": round(lp.mm_per_px, 4), "piece_sizes": lp.sizes,
+                "planned": [[condition_for(args.condition, c), t] for c, t in plan]}
+        (SESSIONS_DIR / f"{session_id}.json").write_text(json.dumps(info, indent=2))
+
+        new_file = not RESULTS_FILE.exists()
+        with RESULTS_FILE.open("a", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=FIELDS)
+            if new_file:
+                writer.writeheader()
+            last_cell, skip_cell = None, None
+            for k, (cell, trial) in enumerate(plan, 1):
+                key = condition_for(args.condition, cell)
+                if key == skip_cell:
+                    continue
+                print(f"\n--- {k}/{len(plan)}  {cell['colour']} {cell['shape']} at {cell['position']}"
+                      + (f", {cell['angle']} deg" if cell["angle"] is not None else "")
+                      + f"  (trial {trial}/{args.trials}, {key}) ---")
+                if key != last_cell or args.scene == "all":
+                    print("  Place: " + placement_text(cell, args.scene))
+                else:
+                    print("  Put the piece back in the same place.")
+                a = input("  Hands clear, then Enter (s = skip this cell, q = quit): ").strip().lower()
+                if a == "q":
+                    stopped = True
+                    break
+                if a == "s":
+                    skip_cell = key
+                    print("  Skipped.")
+                    continue
+                last_cell = key
+                if run_trial(robot, lp, logic, execution, cell, trial, args, session_id, writer, f):
+                    stopped = True
+                    break
+    finally:
+        if camera is not None:
+            camera.stop()
+        robot.close_connection()
+    print("\nStopped early." if stopped else "\nAll planned picks done.")
+    n_session = summarise(args.condition, session_id)
+    if sum(1 for r in read_rows() if parse_condition(args.condition, r.get("condition", ""))) > n_session:
+        summarise(args.condition)       # earlier sessions of this condition too
+    print(f"\nSession details: {SESSIONS_DIR / (session_id + '.json')}   (resume with --resume)")
+
+
+if __name__ == "__main__":
+    main()

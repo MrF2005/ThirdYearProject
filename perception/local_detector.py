@@ -137,3 +137,47 @@ class LocalPerception:
         return Detection(True, pose.x, pose.y, pose.z, pose.roll, pose.pitch, pose.yaw,
                          f"ObjectShape.{best['shape']}", f"ObjectColor.{best['color']}",
                          round(time.time() - t0, 2), note=f"local: angle {angle:+.1f} deg; {log}")
+
+    # ---- added 1 Dec 2026 for the two-camera setup (perception/dual_perception.py).
+    # detect(), grab_crop() and find() above are unchanged, so the frozen single-camera baseline
+    # behaves exactly as before. These methods expose the same pipeline frame by frame, so each
+    # camera's view of a piece can be scored (perception/scoring.py) and compared.
+    name = "wrist"
+
+    def hsv_table(self):
+        """The thresholds find() uses, per target colour (needed by the colour-margin score)."""
+        return {c: vision.HSV_TUNED[c] for c in self.colors}
+
+    def grab_view(self):
+        """One frame through the same steps as grab_crop(), keeping the markers and frame too.
+
+        Returns {"frame", "ordered", "crop", "px_per_mm", "error"}; crop is None on failure.
+        px_per_mm is source-image pixels per mm on the mat (for the resolution score).
+        """
+        img = vision.decode_jpeg(self.robot.get_img_compressed())
+        if img is None:
+            return {"frame": None, "ordered": None, "crop": None, "px_per_mm": None, "error": "no frame"}
+        if self.recovery:
+            img = vision.recover(img, self.recovery)
+        ordered, _ = vision.find_workspace(img, self.ratio)
+        if ordered is None:
+            return {"frame": img, "ordered": None, "crop": None, "px_per_mm": None,
+                    "error": "workspace not found"}
+        return {"frame": img, "ordered": ordered, "crop": vision.warp_workspace(img, ordered, self.ratio),
+                "px_per_mm": vision.marker_quad_px_per_mm(ordered, self.ws_short_mm, self.ratio), "error": ""}
+
+    def observe(self, n_frames=5):
+        """n_frames views, each with its detections ("dets", accepted and rejected) added."""
+        views = []
+        for _ in range(max(1, int(n_frames))):
+            v = self.grab_view()
+            v["dets"] = self.find(v["crop"]) if v["crop"] is not None else []
+            views.append(v)
+        return views
+
+    def pose_for(self, x_rel, y_rel, shape, angle_deg=0.0):
+        """Robot pose for a workspace-relative position, with detect()'s square-angle rule."""
+        angle = (angle_deg + 45.0) % 90.0 - 45.0 if shape == "SQUARE" else 0.0
+        pose = self.robot.get_target_pose_from_rel(self.workspace, self.height_offset, x_rel, y_rel,
+                                                   math.radians(angle))
+        return pose, angle
