@@ -10,7 +10,7 @@ restarted without dropping the robot.
 Usage:
     python3 scripts/robot_server.py                 # robot at 10.30.18.12
     python3 scripts/robot_server.py --host 10.10.10.10
-    python3 scripts/robot_server.py --status-file ~/.ned2_server_status   # used by start_ned2.sh
+    python3 scripts/robot_server.py --status-file ~/.ned2_server_status   # write connection state to a file
 
 Rules: any number of viewers (vision_gui.py) plus ONE controlling script at a time.
 Calls run one after another, so the live view pauses while the arm moves.
@@ -67,7 +67,7 @@ def main():
     ap = argparse.ArgumentParser(description="Share one Ned2 connection between the GUI and scripts")
     ap.add_argument("--host", default="10.30.18.12")
     ap.add_argument("--status-file", help="write connecting / ready / failed / stopped here, so a "
-                                          "launcher (start_ned2.sh) knows when the robot is connected")
+                                          "launcher script knows when the robot is connected")
     args = ap.parse_args()
 
     def status(text):
