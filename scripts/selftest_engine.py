@@ -401,9 +401,67 @@ def test_4dec():
             connection.OWNER_FILE = old
 
 
+def test_camera_map():
+    print("8. Camera map (held-circle calibration)")
+    import math
+    import tempfile
+    from perception_engine import camera_map as CM
+    rng = np.random.default_rng(1)
+    errs = []
+    for _ in range(15):
+        img = np.full((400, 400, 3), (225, 228, 230), np.uint8)
+        cx, cy, R = 150 + rng.uniform(0, 100), 150 + rng.uniform(0, 100), 45.8
+        cv2.circle(img, (int(cx * 16), int(cy * 16)), int(R * 16), (30, 30, 200), -1, cv2.LINE_AA, shift=4)
+        M = cv2.getRotationMatrix2D((cx, cy), rng.uniform(0, 180), 1)
+        bar = np.array([[cx - 28, cy - 200], [cx + 28, cy - 200], [cx + 28, cy + 200], [cx - 28, cy + 200]])
+        cv2.fillPoly(img, [cv2.transform(bar[None], M)[0].astype(np.int32)], (25, 25, 25))
+        f = CM.fit_held_circle(img, V.HSV_TUNED["RED"], R, seed=(cx, cy))
+        errs.append(math.hypot(f["cx"] - cx, f["cy"] - cy) if f["ok"] else 99)
+    check("held circle: centre found with the gripper hiding 60 % of its width", max(errs) < 0.5,
+          f"max error {max(errs):.2f} px")
+    u, v = np.meshgrid(np.linspace(.15, .85, 4), np.linspace(.15, .85, 4))
+    u, v = u.ravel(), v.ravel()
+    X = 172 + 170 * v + 3 * (u - .5) * v
+    Y = -82 + 170 * u * (0.962 + 0.018 * v)
+    m = CM.fit_map(np.column_stack([u, v]), np.column_stack([X, Y]))
+    s = CM.side_lengths(CM.corners(m))
+    check("map fit reproduces a trapezoid (near side shorter)", m["rms_mm"] < 0.05 and s[0] < s[2] - 2,
+          "sides " + ", ".join(f"{x:.1f}" for x in s))
+    from perception_engine import fake
+    from perception_engine.engine import PerceptionEngine, RobotLink
+    from perception_engine.sources import WristSource
+    link = RobotLink("fake", factory=lambda h: fake.FakeRobot(h, motion_s=0.0), log=lambda m_: None)
+    eng = PerceptionEngine(link, WristSource("fake", link, use_ros=False, log=lambda m_: None), None, watch_hz=0,
+                           log=lambda m_: None)
+    with tempfile.TemporaryDirectory() as tmp:
+        old = CM.MAP_FILE
+        CM.MAP_FILE = Path(tmp) / "camera_map.json"
+        try:
+            pts = [(a, b) for a in (0.2, 0.5, 0.8) for b in (0.2, 0.5, 0.8)]
+            arm = []
+            for a, b in pts:
+                p, _ = eng.pose_for("Test_2", 0.0, a, b, "CIRCLE")
+                arm.append([p.x * 1000 + 1.0, p.y * 1000 - 2.0])           # camera says: 1 mm +x, 2 mm -y
+            CM.save_map({"workspace": "Test_2", "map": CM.fit_map(pts, arm)})
+            pr, _ = eng.pose_for("Test_2", 0.0, 0.4, 0.6, "CIRCLE")
+            pc, _ = eng.pose_for("Test_2", 0.0, 0.4, 0.6, "CIRCLE", xy_model="camera")
+            dx, dy = (pc.x - pr.x) * 1000, (pc.y - pr.y) * 1000
+            check("engine --xy-map camera: x/y from the map, height from the robot",
+                  abs(dx - 1.0) < 0.05 and abs(dy + 2.0) < 0.05 and abs(pc.z - pr.z) < 1e-9, f"shift {dx:+.2f}, {dy:+.2f} mm")
+            CM.MAP_FILE = Path(tmp) / "none.json"
+            try:
+                eng.pose_for("Test_2", 0.0, 0.4, 0.6, "CIRCLE", xy_model="camera")
+                ok = False
+            except RuntimeError:
+                ok = True
+            check("engine --xy-map camera without a map: refuses instead of guessing", ok)
+        finally:
+            CM.MAP_FILE = old
+
+
 def main():
     for t in (test_repair, test_scoring, test_offsets, test_crop_maths, test_recovery_speed, test_engine,
-              test_4dec):
+              test_4dec, test_camera_map):
         try:
             t()
         except Exception as e:

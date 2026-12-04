@@ -430,6 +430,9 @@ def main():
     ap.add_argument("--recovery-on", choices=("crop", "frame", "auto"), default="crop",
                     help="where --recovery runs: crop, frame (whole frame, as the original) or auto (crop, whole "
                          "frame if the markers are lost)")
+    ap.add_argument("--xy-map", choices=["robot", "camera"], default="robot",
+                    help="where pick x/y come from: robot (the hand-calibrated workspace) or camera (the map from "
+                         "scripts/camera_calibrate.py; height and gripper angle still from the robot)")
     ap.add_argument("--no-require-4k", dest="require_4k", action="store_false",
                     help="pick even if the Bolt delivers smaller frames than the engine asked for")
     ap.add_argument("--no-repair", action="store_true", help="do not retry pieces the strict colour mask cut up")
@@ -482,7 +485,7 @@ def main():
         lp = EnginePerception(robot, args.perception, args.workspace, height_offset=args.height_offset,
                               tolerance=args.size_tol, frames=args.frames, min_score=args.min_score,
                               wrist_frames=args.wrist_frames, recovery=pipeline.parse_recovery(args.recovery, args.recovery_on),
-                              repair=not args.no_repair)
+                              repair=not args.no_repair, xy_model=args.xy_map)
         print(lp.describe())
         logic = TaskLogic(args.dx, args.dy)
         if args.bolt_dx is not None or args.bolt_dy is not None:

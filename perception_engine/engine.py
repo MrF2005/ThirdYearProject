@@ -36,7 +36,7 @@ import time
 from datetime import datetime
 
 from messages import Detection
-from perception_engine import fusion, pipeline, scoring
+from perception_engine import camera_map, fusion, pipeline, scoring
 from perception_engine import trace as dtrace
 from perception_engine.profiles import (COLOURS, CROP_SHORT_PX_BOLT, SIZE_TOLERANCE, bolt_profile, colours_for,
                                         wrist_profile)
@@ -142,6 +142,7 @@ class PerceptionEngine:
         self.detecting = None
         self.last_detect = None
         self.trace, self._trace_n = None, 0          # step-by-step account of the last detection
+        self.xy_model = "robot"                       # set per detection (robot or camera, 4 Dec 2026)
         self.board = scoring.ScoreBoard(window=6)
         self.world, self.world_t = [], 0.0
         self._stop = threading.Event()
@@ -262,11 +263,34 @@ class PerceptionEngine:
         return results
 
     # ------------------------------------------------------------------ requests
-    def pose_for(self, workspace, height_offset, x_rel, y_rel, shape, angle_deg=0.0):
+    def pose_for(self, workspace, height_offset, x_rel, y_rel, shape, angle_deg=0.0, xy_model=None):
+        """Robot pose for a mat-relative position. xy_model 'robot' (default): the robot's workspace mapping.
+        'camera' (4 Dec 2026): height and gripper angle from the robot, x/y from the camera-measured map
+        (configs/camera_map.json, scripts/camera_calibrate.py)."""
         angle = pipeline.square_angle(shape, angle_deg)
         pose = self.link.call("get_target_pose_from_rel", workspace, height_offset, x_rel, y_rel,
                               math.radians(angle))
+        if (xy_model or self.xy_model) == "camera":
+            m = self.camera_map(workspace)
+            if m is None:
+                raise RuntimeError("--xy-map camera: no camera map for this workspace "
+                                   "(run scripts/camera_calibrate.py)")
+            x_mm, y_mm = camera_map.apply_map(m["map"], x_rel, y_rel)
+            pose.x, pose.y = x_mm / 1000.0, y_mm / 1000.0
         return pose, angle
+
+    def camera_map(self, workspace=None):
+        """The saved camera map if it was made for this workspace, else None."""
+        m = camera_map.load_map()
+        if m and m.get("workspace") == (workspace or self.workspace) and m.get("map"):
+            return m
+        return None
+
+    def map_mm(self, workspace, x_rel, y_rel):
+        m = self.camera_map(workspace)
+        if m is None:
+            return None
+        return [round(v, 2) for v in camera_map.apply_map(m["map"], x_rel, y_rel)]
 
     def observe(self, camera, workspace=None, colors=("any",), shape="any", tolerance=SIZE_TOLERANCE,
                 n_frames=1, wrist_frames="tcp", recovery=None, repair=True):
@@ -286,16 +310,19 @@ class PerceptionEngine:
 
     def detect(self, mode="dual", workspace=None, shape="any", colors=("any",), height_offset=0.0,
                tolerance=SIZE_TOLERANCE, frames=None, min_score=0.0, wrist_frames="tcp", recovery=None,
-               repair=True):
-        """(Detection, report) for the target. mode: robot (onboard), local/wrist, bolt or dual."""
+               repair=True, xy_model="robot"):
+        """(Detection, report) for the target. mode: robot (onboard), local/wrist, bolt or dual.
+        xy_model: robot (the robot's workspace mapping) or camera (configs/camera_map.json)."""
         with self._detect_lock:
             self.detecting = f"detect {mode}"
+            self.xy_model = xy_model or "robot"
             try:
                 det, report = self._detect(mode, workspace or self.workspace, shape.upper(), colours_for(colors),
                                            height_offset, tolerance, frames, min_score, wrist_frames, recovery,
                                            repair)
             finally:
                 self.detecting = None
+                self.xy_model = "robot"
         self.last_detect = {"time": datetime.now().isoformat(timespec="seconds"), "mode": mode,
                             "found": det.found, "camera": det.camera, "piece": report.get("piece"),
                             "note": det.note[:300], "detect_s": det.detect_s, "cal_id": report.get("cal_id"),
@@ -343,7 +370,12 @@ class PerceptionEngine:
         report = {"engine": VERSION, "mode": mode, "target": {"shape": shape, "colors": colours},
                   "workspace": ws, "cal_id": geom["cal_id"], "ws_short_mm": round(geom["ws_short_mm"], 2),
                   "settle_s": self.settle_s, "wrist_frames": wrist_frames,
-                  "recovery": pipeline.recovery_label(recovery), "repair": bool(repair), "cameras": {}}
+                  "recovery": pipeline.recovery_label(recovery), "repair": bool(repair), "cameras": {},
+                  "xy_model": self.xy_model}
+        cm = self.camera_map(ws)
+        if cm is not None:
+            report["camera_map"] = {"saved": cm.get("saved"), "rms_mm": cm["map"].get("rms_mm"),
+                                    "cal_id": cm.get("cal_id")}
         if mode == "robot":
             return self._detect_onboard(ws, shape, colours, height_offset, report, t0)
         cams = {"local": ["wrist"], "wrist": ["wrist"], "bolt": ["bolt"], "dual": ["wrist", "bolt"]}[mode]
@@ -394,6 +426,7 @@ class PerceptionEngine:
         report.update(chosen=cam, piece=piece, pose_mm=[round(pose.x * 1000, 2), round(pose.y * 1000, 2),
                                                        round(pose.z * 1000, 2)],
                       estimates={cam: {"x_rel": round(best["x_rel"], 5), "y_rel": round(best["y_rel"], 5),
+                                       "map_mm": self.map_mm(ws, best["x_rel"], best["y_rel"]),
                                        "angle_deg": round(best["angle_deg"], 1), "repaired": bool(best.get("repair")),
                                        "reason": best["reason"]}})
         rep = "; repaired" if best.get("repair") else ""
@@ -427,8 +460,10 @@ class PerceptionEngine:
         # every camera's estimate of this piece as a robot position too (for per-camera offsets)
         for c, v in report["estimates"].items():
             try:
-                p, _ = self.pose_for(ws, height_offset, v["x_rel"], v["y_rel"], v["shape"], v["angle_deg"])
+                p, _ = self.pose_for(ws, height_offset, v["x_rel"], v["y_rel"], v["shape"], v["angle_deg"],
+                                     xy_model="robot")
                 v["robot_mm"] = [round(p.x * 1000, 2), round(p.y * 1000, 2)]
+                v["map_mm"] = self.map_mm(ws, v["x_rel"], v["y_rel"])
             except Exception as ex:
                 v["robot_mm"] = None
                 v["robot_error"] = str(ex)
@@ -506,8 +541,10 @@ class PerceptionEngine:
         def detect(client, **kw):
             return self.detect(**kw)
 
-        def pose_for(client, workspace=None, height_offset=0.0, x_rel=0.5, y_rel=0.5, shape="ANY", angle_deg=0.0):
-            return self.pose_for(workspace or self.workspace, height_offset, x_rel, y_rel, shape.upper(), angle_deg)
+        def pose_for(client, workspace=None, height_offset=0.0, x_rel=0.5, y_rel=0.5, shape="ANY", angle_deg=0.0,
+                     xy_model="robot"):
+            return self.pose_for(workspace or self.workspace, height_offset, x_rel, y_rel, shape.upper(), angle_deg,
+                                 xy_model)
         return {
             "state": lambda client: self.state(),
             "frame": lambda client, **kw: self.frame(**kw),

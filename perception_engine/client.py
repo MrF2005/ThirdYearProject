@@ -57,7 +57,8 @@ def run_tag(perception):
     g = getattr(perception, "geom", None) or {}
     cal = r.get("cal_id") or g.get("cal_id")
     bits = [f"cal {cal}" if cal else None, r.get("engine"),
-            f"rec {r['recovery']}" if r.get("recovery") not in (None, "none") else None]
+            f"rec {r['recovery']}" if r.get("recovery") not in (None, "none") else None,
+            "xy camera" if r.get("xy_model") == "camera" else None]
     bits = [b for b in bits if b]
     return (" | " + ", ".join(bits)) if bits else ""
 
@@ -122,13 +123,14 @@ class EnginePerception:
 
     def __init__(self, robot, mode, workspace, shape="any", colors=("any",), height_offset=0.0,
                  tolerance=SIZE_TOLERANCE, frames=None, min_score=0.0, wrist_frames="tcp", recovery=None,
-                 repair=True):
+                 repair=True, xy_model="robot"):
         if mode not in MODES:
             raise ValueError(f"mode {mode!r}: one of {MODES}")
         self.robot, self.mode, self.workspace = robot, mode, workspace
         self.height_offset, self.tolerance, self.min_score = height_offset, tolerance, float(min_score)
         self.frames = frames
         self.wrist_frames, self.recovery, self.repair = wrist_frames, recovery, repair
+        self.xy_model = xy_model                  # robot or camera (configs/camera_map.json), 4 Dec 2026
         self.geom = robot.engine("geometry", workspace=workspace, refresh=True)
         running = robot.engine("cameras")
         names = {"robot": ["wrist"], "local": ["wrist"], "bolt": ["bolt"], "dual": ["wrist", "bolt"]}[mode]
@@ -167,7 +169,8 @@ class EnginePerception:
         extra = "" if self.mode == "robot" else (
             f"; {n} frame(s) per camera, wrist frames via {self.wrist_frames}, recovery "
             f"{pipeline.recovery_label(self.recovery)}, repair {'on' if self.repair else 'off'}"
-            + (f", minimum score {self.min_score:.0f}" if self.min_score else ""))
+            + (f", minimum score {self.min_score:.0f}" if self.min_score else "")
+            + (", x/y from the camera map" if self.xy_model == "camera" else ""))
         return f"{text}\n  --perception {self.mode}{extra}"
 
     def detect(self) -> Detection:
@@ -175,7 +178,8 @@ class EnginePerception:
         det, report = self.robot.engine("detect", mode=self.mode, workspace=self.workspace, shape=shape,
                                         colors=colors, height_offset=self.height_offset, tolerance=self.tolerance,
                                         frames=self.frames, min_score=self.min_score,
-                                        wrist_frames=self.wrist_frames, recovery=self.recovery, repair=self.repair)
+                                        wrist_frames=self.wrist_frames, recovery=self.recovery, repair=self.repair,
+                                        xy_model=self.xy_model)
         self.last_report = report
         return det
 
