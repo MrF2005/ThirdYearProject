@@ -35,7 +35,7 @@ from execution.connection import broker_available, connect
 from execution import Executor
 from execution.calibration import calibrate_robot
 from execution.diagnostics import check_network, check_status, read_pose, wiggle_wrist, warn
-from perception.diagnostics import detection_sweep, grab_frame, marker_images, workspace_info
+from perception_engine.diagnostics import detection_sweep, grab_frame, marker_images, workspace_info
 
 
 def section(n, title):
@@ -55,9 +55,9 @@ def main():
 
     section(1, "Network")
     if broker_available():
-        # The robot is held by robot_server.py or vision_gui.py: a raw test connection would
+        # The robot is held by the perception engine or vision_gui.py: a raw test connection would
         # only queue behind it, so check through the shared connection instead.
-        print("  OK   Shared robot connection available (robot_server.py or vision_gui.py)")
+        print("  OK   Shared robot connection available (perception engine or vision_gui.py)")
         ip = args.host
     else:
         ip = check_network(args.host)

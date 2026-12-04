@@ -35,7 +35,7 @@ RATIO_OK = (0.95, 1.05)
 def check_reachable(host):
     """Fail fast with a readable message instead of PyNiryo's timeout traceback."""
     if broker_available():
-        print("robot_server.py (or NedVision) is sharing the robot connection; using it.")
+        print("The perception engine (or NedVision) is sharing the robot connection; using it.")
         return
     try:
         socket.create_connection((host, PORT), timeout=3).close()

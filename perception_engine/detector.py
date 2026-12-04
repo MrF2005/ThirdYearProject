@@ -1,7 +1,6 @@
-"""PERCEPTION layer: turns the camera view into a Detection. Never moves the arm.
-
-This is where degradation corrections (CLAHE, Retinex, shadow suppression)
-will plug in later. Swap this class without touching the other layers.
+"""PERCEPTION ENGINE layer: Niryo's onboard detection (the baseline), used by diagnose.py,
+recalibrate.py and NedVision's 'Robot detect'. Trials use the engine's 'robot' mode, which makes the
+same calls (perception_engine/engine.py _detect_onboard). Never moves the arm.
 """
 import time
 from messages import Detection

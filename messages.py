@@ -16,7 +16,8 @@ class Detection:
     shape: Optional[str] = None
     color: Optional[str] = None
     detect_s: float = 0.0
-    note: str = ""          # free text, e.g. LocalPerception's candidate log
+    note: str = ""          # free text, e.g. the candidate log
+    camera: Optional[str] = None   # which camera the position came from ("wrist", "bolt"); per-camera offsets
 
 
 @dataclass

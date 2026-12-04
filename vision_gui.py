@@ -21,7 +21,7 @@ Layers used:
 The arm never moves from the GUI unless you start with --allow-move and press that button.
 
 Sharing the robot: the Ned2 serves one connection at a time.
-  Recommended: run scripts/robot_server.py first. It holds the connection; this GUI and the
+  Recommended: run scripts/perception_engine.py first. It holds the connection; this GUI and the
   scripts (runTrials, recalibrate, diagnose) all connect through it, and the GUI can be closed
   or restarted without dropping the robot.
   Without the server: this GUI holds the connection itself and shares it with the scripts.
@@ -48,7 +48,14 @@ axes); the Workspace view (crop and mask) is in mm from the workspace's top-left
 the crop scale is known, crop pixels otherwise. The footer shows the cursor in the same units.
 Drawn in the browser, in a margin around the image, so snapshots and recordings stay clean.
 
-Second camera (Orbbec Femto Bolt above the mat, added 1 Dec 2026): start with --bolt.
+Perception engine (1 Dec 2026): when scripts/perception_engine.py is running (start_ned2.sh starts
+it), NedVision is a viewer of the engine. Its wrist and Bolt frames come from the engine (the Bolt is
+on automatically if the engine has it), its robot calls go through the engine, and the 'Perception
+engine' panel shows the engine's own live detections, the last trial detection and the calibration id.
+The sliders below still only change what NedVision draws (tuning); trials use the engine's pipeline.
+Without the engine NedVision works as before (it opens its own streams; --bolt opens the Bolt).
+
+Second camera (Orbbec Femto Bolt above the mat, added 1 Dec 2026): start with --bolt (without the engine).
     python3 vision_gui.py --bolt                          # Bolt found by its 4K mode, captured at 4K
     python3 vision_gui.py --bolt --bolt-res 1920x1080     # lighter on the Mac
     python3 vision_gui.py --image data/gui/snap_x/raw.png --mm-per-px 0.84 --bolt-image snapshots/bolt_live/x_raw.jpg
@@ -86,14 +93,13 @@ import cv2
 import numpy as np
 from pyniryo import NiryoRobot, ObjectColor, ObjectShape
 
-from execution.connection import RobotBroker, broker_available, connect
-from perception import Perception
-from perception import scoring
-from perception import vision as V
-from perception.bolt_perception import (BOLT_SIZES_FILE, CROP_SHORT_PX_BOLT, bolt_morph, load_bolt_hsv,
-                                        save_bolt_hsv)
-from perception.local_detector import CROP_SHORT_PX, PIECE_SIZE_MM, load_piece_sizes
-from perception.camera_stream import RosCameraStream
+from execution.connection import RobotBroker, broker_available, connect, engine_info
+from perception_engine.detector import Perception
+from perception_engine import pipeline, scoring
+from perception_engine import vision as V
+from perception_engine.profiles import (BOLT_SIZES_FILE, CROP_SHORT_PX, CROP_SHORT_PX_BOLT, PIECE_SIZE_MM,
+                                        bolt_morph, load_bolt_hsv, load_piece_sizes, save_bolt_hsv)
+from perception_engine.camera_stream import RosCameraStream
 
 OUT_DIR = Path("data/gui")
 VIEWS = ["camera", "processed", "markers", "workspace", "mask", "edges", "split", "bolt", "bolt_ws", "compare"]
@@ -113,6 +119,7 @@ DEFAULT_SETTINGS = {
     "color": "ALL", "hsv_min": [15, 80, 75], "hsv_max": [160, 255, 255], "invert_hue": True,
     "morph": 5, "min_area": 150, "ignore_corners": True,
     "niryo_presets": False, "size_filter": True, "size_tol": 0.20, "split_touching": True,
+    "repair": True,      # retry pieces the strict mask cut up (vision.repair_rejected), as the engine does
     # edges
     "canny_lo": 50, "canny_hi": 150,
     # second camera: apply the simulated degradation and recovery to the Bolt's frames too
@@ -230,7 +237,8 @@ class RobotSource:
             jpeg, fid = st.wait_frame(self.last_id, timeout=1.0)
             if jpeg is not None:
                 self.last_id = fid
-                app.robot_info["frames"] = "ROS bridge (live while moving)"
+                app.robot_info["frames"] = ("perception engine (ROS bridge, live while moving)"
+                                            if type(st).__name__ == "EngineWristStream" else "ROS bridge (live while moving)")
                 app.ensure_robot_async()     # TCP side for status and detection, never blocks frames
                 img = V.decode_jpeg(jpeg)
                 if img is not None:
@@ -317,6 +325,9 @@ class VisionApp:
         self.wrist_last = {}
         self.scoreboard = scoring.ScoreBoard(window=8)
         self.scores, self.scores_t = [], 0.0
+        from perception_engine.profiles import wrist_profile
+        self.wrist_profile = wrist_profile()
+        self.engine_state = None             # the perception engine's state, if it is running
 
     # ---- utilities
     def log(self, msg):
@@ -371,7 +382,7 @@ class VisionApp:
         self.log(f"Connecting to {host}:40001 ...")
         with self.lock:
             try:
-                robot = connect(host)   # through robot_server.py if it is running
+                robot = connect(host)   # through the perception engine if it is running
             except Exception as e:
                 self.robot_info.update(connected=False, error=str(e))
                 self.log(f"Could not connect: {e}. Retrying every 3 s (check: nc -vz {host} 40001)")
@@ -477,13 +488,30 @@ class VisionApp:
             self.log(f"Status poll failed: {e}")
 
     def status_loop(self):
-        while not self.stop.wait(3.0):
+        n = 0
+        while not self.stop.wait(1.0):
+            self.poll_engine()
+            n += 1
+            if n % 3:
+                continue
             self.poll_clients()
             if self.robot is not None and not self.repeat["running"] and not self.busy:
                 self.poll_status()
 
+    def poll_engine(self):
+        """The perception engine's state (cameras, robot, live pieces, last detection), once a second."""
+        robot = self.robot
+        if robot is None or not getattr(robot, "has_engine", False):
+            self.engine_state = None
+            return
+        try:
+            with self.lock:
+                self.engine_state = robot.engine("state")
+        except Exception as e:
+            self.engine_state = {"error": str(e)}
+
     def poll_clients(self):
-        """Through robot_server.py: show which script (if any) is in control."""
+        """Through the perception engine: show which script (if any) is in control."""
         robot = self.robot
         if robot is None or not hasattr(robot, "broker_clients"):
             return
@@ -537,8 +565,9 @@ class VisionApp:
         t0 = time.time()
         cam = cv2.undistort(raw, *self.intrinsics) if s["undistort"] and self.intrinsics else raw
         img = V.recover(V.degrade(cam, s, self.rng), s)
-        ordered, cands = V.find_workspace(img, self.ratio)
-        crop = V.warp_workspace(img, ordered, self.ratio)
+        # same markers (sub-pixel) and warp as the perception engine's wrist profile
+        ordered, cands = pipeline.find_markers(img, self.wrist_profile, self.ratio)
+        crop = V.warp_workspace_px(img, ordered, self.ratio, CROP_SHORT_PX)[0] if ordered else None
         crop_mask, dets = self.detect(crop, s) if crop is not None else (None, [])
         self.wrist_last = {"crop": crop, "dets": dets, "mask": crop_mask, "time": time.time()}
         if self.bolt is not None:      # accuracy score needs a history of the wrist camera too
@@ -632,7 +661,8 @@ class VisionApp:
             masks, dets = V.detect_objects(
                 crop, table, mm_per_px=mm if s["size_filter"] else None, expected_mm=self.bolt_expected_mm,
                 tolerance=s["size_tol"], morph=morph, min_area_px=s["min_area"] * k * k,
-                ignore_corners=s["ignore_corners"], split=s["split_touching"])
+                ignore_corners=s["ignore_corners"], split=s["split_touching"],
+                repair=s.get("repair", True) and s["size_filter"])
             mask = V.combined_mask_bgr(masks) if len(masks) > 1 else next(iter(masks.values()))
         ws_mm = self.mm_per_px * CROP_SHORT_PX if self.mm_per_px else None
         px_mm = V.marker_quad_px_per_mm(ordered, ws_mm, self.ratio) if ordered and ws_mm else None
@@ -783,7 +813,8 @@ class VisionApp:
         masks, dets = V.detect_objects(
             crop, self.hsv_table(s), mm_per_px=self.mm_per_px if s["size_filter"] else None,
             expected_mm=self.expected_mm, tolerance=s["size_tol"], morph=s["morph"],
-            min_area_px=s["min_area"], ignore_corners=s["ignore_corners"], split=s["split_touching"])
+            min_area_px=s["min_area"], ignore_corners=s["ignore_corners"], split=s["split_touching"],
+            repair=s.get("repair", True) and s["size_filter"])
         mask = V.combined_mask_bgr(masks) if len(masks) > 1 else next(iter(masks.values()))
         return mask, dets
 
@@ -1137,6 +1168,7 @@ class VisionApp:
             "presets": {**V.HSV_TUNED, "ANY": V.HSV_PRESETS["ANY"]}, "niryo_presets": V.HSV_PRESETS,
             "mm_per_px": self.mm_per_px, "has_intrinsics": self.intrinsics is not None,
             "bolt": self.bolt_stats, "bolt_hsv": self.bolt_hsv, "scores": self.scores_for_state(),
+            "engine": self.engine_state,
         })
 
     def scores_for_state(self):
@@ -1261,6 +1293,10 @@ def main():
     ap.add_argument("--bolt-crop", type=int, default=CROP_SHORT_PX_BOLT,
                     help="short side of the Bolt's workspace crop in px (default %(default)s)")
     ap.add_argument("--bolt-image", help="replay an image or folder as the Bolt (testing without the camera)")
+    ap.add_argument("--no-bolt", action="store_true", help="with the engine: do not show its Bolt frames")
+    ap.add_argument("--bolt-max-w", type=int, default=1920,
+                    help="with the engine: shrink Bolt frames to this width before sending (default 1920; "
+                         "0 = full size). Display and HSV tuning only: trials use the engine's full-size frames")
     args = ap.parse_args()
 
     if args.demo:
@@ -1268,18 +1304,36 @@ def main():
     source = ImageSource(args.image, args.fps) if args.image else RobotSource(args.host)
     app = VisionApp(args, source)
     app.log(f"Source: {source.label}")
-    if source.is_robot and args.stream == "auto":
+    eng = engine_info() if source.is_robot else None
+    use_engine = bool(eng and eng.get("engine"))
+    if use_engine:
+        from perception_engine.client import EngineBoltCamera, EngineWristStream
+        app.log("Perception engine is running: frames, detections and robot calls come through it")
+        if args.stream == "auto":
+            source.stream = EngineWristStream(args.host, log=app.log).start()
+    elif source.is_robot and args.stream == "auto":
         source.stream = RosCameraStream(args.host, args.ros_port, log=app.log)
         source.stream.start()
     grab_thread = threading.Thread(target=app.grab_loop, daemon=True)
     grab_thread.start()
     bolt_thread = None
-    if args.bolt or args.bolt_image:
+    if use_engine and not args.bolt_image and not args.no_bolt:
+        try:
+            app.bolt = EngineBoltCamera(args.host, log=app.log, max_w=args.bolt_max_w or None).start()
+            app.bolt_stats = {"enabled": True, "live": False, "label": app.bolt.label}
+            app.log(f"Second camera: {app.bolt.label}")
+            bolt_thread = threading.Thread(target=app.bolt_loop, daemon=True)
+            bolt_thread.start()
+        except Exception as e:
+            app.bolt = None
+            app.bolt_stats = {"enabled": False, "error": f"engine: {e}"}
+            app.log(f"Femto Bolt not shown: {e}")
+    elif args.bolt or args.bolt_image:
         try:
             if args.bolt_image:
                 app.bolt = BoltImageCamera(args.bolt_image).start()
             else:
-                from perception.bolt_camera import BoltCamera
+                from perception_engine.bolt_camera import BoltCamera
                 bw, bh = (int(v) for v in args.bolt_res.lower().split("x"))
                 app.bolt = BoltCamera(index=args.bolt_index, width=bw, height=bh, log=app.log).start()
             app.bolt_stats = {"enabled": True, "live": False, "label": app.bolt.label}
@@ -1293,7 +1347,7 @@ def main():
     threading.Thread(target=app.status_loop, daemon=True).start()
     broker = None
     if source.is_robot and broker_available():
-        app.log("robot_server.py is running: connecting through it")
+        app.log(f"{(eng or {}).get('owner', 'robot_server.py')} is sharing the robot: connecting through it")
     elif source.is_robot:
         broker = RobotBroker(app.ensure_robot, app.lock, args.host, log=app.log, on_client=app.set_script)
         try:
@@ -1411,6 +1465,13 @@ th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
 .result{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;margin-top:8px}
 .result .big{font-size:14px;font-weight:600}
 #log{font:11px/1.5 var(--mono);color:#aab3c2;max-height:180px;overflow-y:auto;white-space:pre-wrap;background:var(--panel2);border-radius:6px;padding:6px 8px}
+.tstep{border-left:3px solid var(--line);padding:3px 0 5px 9px;margin:9px 0}
+.tstep.ok{border-color:var(--ok)} .tstep.warn{border-color:var(--warn)} .tstep.bad{border-color:var(--bad)} .tstep.info{border-color:var(--acc)}
+.tstep h4{margin:0 0 4px;font-size:12px;font-weight:600;color:var(--text)}
+.tstep h4 i{font-style:normal;color:var(--mute);font-family:var(--mono);margin-right:6px}
+.tkv{display:grid;grid-template-columns:minmax(92px,36%) 1fr;gap:2px 10px;font-size:11.5px}
+.tkv span:nth-child(odd){color:var(--mute)} .tkv span:nth-child(even){font-family:var(--mono);word-break:break-word}
+.tstep table{margin-top:5px}
 .swatch{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid #444;vertical-align:-2px}
 footer{display:flex;align-items:center;gap:18px;padding:0 14px;background:var(--panel);border-top:1px solid var(--line);font:11.5px var(--mono);color:var(--mute);white-space:nowrap;overflow:hidden}
 footer b{color:var(--text);font-weight:500}
@@ -1525,10 +1586,28 @@ footer b{color:var(--text);font-weight:500}
           <div>
             <label class="check" style="margin:2px 0"><input type="checkbox" data-k="size_filter">Size filter (needs mm/px)</label>
             <label class="check" style="margin:2px 0"><input type="checkbox" data-k="split_touching">Split touching pieces</label>
+            <label class="check" style="margin:2px 0" title="Retry blobs the strict mask cut up (e.g. the blue square in clean light), as the perception engine does"><input type="checkbox" data-k="repair">Repair cut-up pieces</label>
           </div>
         </div>
         <table><thead><tr><th>#</th><th>colour</th><th>shape</th><th>votes</th><th>x_rel</th><th>y_rel</th><th>size</th></tr></thead><tbody id="detBody"></tbody></table>
         <div class="note">Same detector as <code>runTrials.py --perception local</code>. Shape = majority vote of extent, circle fill and circularity (votes = how many agree). Grey rows were rejected, with the reason. Positions are 0-1 across the crop, like <code>detect_object()</code>.</div>
+      </div>
+    </details>
+
+    <details open id="enginePanel">
+      <summary>Perception engine <span class="badge pill" id="engineBadge">off</span></summary>
+      <div class="body">
+        <div class="kv" id="engineKv"></div>
+        <table style="margin-top:8px"><thead><tr><th>piece</th><th>pick</th><th>wrist</th><th>bolt</th><th>apart</th></tr></thead><tbody id="engineBody"></tbody></table>
+        <div class="note">What the engine itself sees (<code>scripts/perception_engine.py</code>): every piece on the mat, scored on its own pipeline a few times a second while no trial is running. <b>Last detection</b> is what the last trial was given. Score resolution is a tie-break only. <b>cal</b> = calibration id, recorded with every trial row.</div>
+      </div>
+    </details>
+
+    <details open id="tracePanel">
+      <summary>Last decision, step by step <span class="badge pill" id="traceBadge">-</span></summary>
+      <div class="body">
+        <div id="traceBody"><div class="note">Needs the perception engine. Fills in when a trial runs (runTrials.py or test_local_all.py).</div></div>
+        <div class="note">The engine's account of the last trial: what each camera captured and found, how the pieces were matched and scored, which piece and camera were chosen and why, where that puts the pick, the pick offset task logic added, every arm motion, and the outcome. Colour: green ok, amber worth a look, red failed, blue settings.</div>
       </div>
     </details>
 
@@ -2045,6 +2124,8 @@ function render() {
     : `<tr><td colspan="7" style="text-align:center;color:var(--mute)">${st.workspace_ok ? "nothing above min area" : "no workspace crop"}</td></tr>`;
   // second camera and accuracy scores
   renderBolt();
+  renderEngine();
+  renderTrace();
   // undistort only with intrinsics
   $("undistRow").style.opacity = S.has_intrinsics ? 1 : 0.4;
   $("undistRow").querySelector("input").disabled = !S.has_intrinsics;
@@ -2063,6 +2144,74 @@ function scoreCell(e) {
   const extra = `\nseen ${e.seen}/${e.frames} frames` + (e.spread_mm !== null && e.spread_mm !== undefined ? `, spread ${Number(e.spread_mm).toFixed(2)} mm` : "")
     + (e.pos_mm ? `\nat ${fmt(e.pos_mm[0])}, ${fmt(e.pos_mm[1])} mm` : "");
   return `<td style="color:${c}" title="${esc(parts + extra)}">${fmt(e.score, 0)}</td>`;
+}
+function renderEngine() {
+  const e = S.engine;
+  if (!e || e.error) {
+    $("engineBadge").textContent = e && e.error ? "error" : "off";
+    kv($("engineKv"), [["engine", e && e.error ? bad(esc(e.error.slice(0, 80))) : "not running (start scripts/perception_engine.py)"]]);
+    $("engineBody").innerHTML = "";
+    return;
+  }
+  const c = e.cameras || {}, g = e.geometry || {}, r = e.robot || {}, ld = e.last_detect;
+  const cam = n => c[n] ? (c[n].live ? ok(`live ${fmt(c[n].fps, 0)} fps`) : warnTxt(c[n].error ? esc(c[n].error) : "no frames")) : "off";
+  $("engineBadge").textContent = (e.busy ? e.busy : (r.moving ? "arm moving" : "idle")) + (g.cal_id ? ` | cal ${g.cal_id}` : "");
+  kv($("engineKv"), [
+    ["cameras", `wrist ${cam("wrist")}, bolt ${cam("bolt")}`],
+    ["robot", (r.connected ? ok("connected") : bad("not connected")) + (r.controller ? ` | in control: ${esc(r.controller)}` : "") + (r.moving ? ` | ${warnTxt("moving: " + esc(r.moving))}` : ` | still ${fmt(r.since_motion_s, 0)} s`)],
+    ["workspace", g.cal_id ? `${esc(e.workspace)}: ${fmt(g.ws_short_mm, 1)} mm, cal ${esc(g.cal_id)}` : "-"],
+    ["last detection", ld ? `${esc(ld.time.slice(11))} ${esc(ld.mode)}: ${ld.found ? esc((ld.piece || "") + " from " + (ld.camera || "?")) : bad("nothing found")} (${fmt(ld.detect_s, 2)} s)` : "-"],
+  ]);
+  const rows = e.world || [];
+  $("engineBody").innerHTML = rows.length ? rows.map(w => `<tr><td>${esc(w.piece)}</td><td>${esc(w.best)}</td>${scoreCell(w.cams.wrist)}${scoreCell(w.cams.bolt)}<td>${w.diff_mm !== undefined && w.diff_mm !== null ? fmt(w.diff_mm, 1) + " mm" : "-"}</td></tr>`).join("")
+    : `<tr><td colspan="5" style="text-align:center;color:var(--mute)">${e.world_age_s === null ? "waiting for frames" : "no pieces"}</td></tr>`;
+}
+let lastTraceKey = "";
+function renderTrace() {
+  const t = S.engine && !S.engine.error ? S.engine.trace : null;
+  const key = t ? JSON.stringify([t.id, t.plan, t.motions, t.outcome]) : "none";
+  if (key === lastTraceKey) return;
+  lastTraceKey = key;
+  if (!t) {
+    $("traceBadge").textContent = S.engine && !S.engine.error ? "no trial yet" : "engine off";
+    $("traceBody").innerHTML = `<div class="note">${S.engine && !S.engine.error ? "Fills in when a trial asks the engine to detect (runTrials.py or test_local_all.py)." : "Needs the perception engine (scripts/perception_engine.py)."}</div>`;
+    return;
+  }
+  const steps = (t.steps || []).slice();
+  if (t.found) {
+    const p = t.plan;
+    if (p) {
+      const items = [
+        ["pick offset", `${esc(p.camera || "?")} dx ${fmt(p.dx, 1)}, dy ${fmt(p.dy, 1)} mm (configs/pick_offsets.json, or --dx/--dy/--bolt-dx/--bolt-dy)`],
+        ["final pick pose", `x ${fmt(p.pick_mm[0], 1)}, y ${fmt(p.pick_mm[1], 1)}, z ${fmt(p.pick_mm[2], 1)} mm`],
+        ["roll / pitch / yaw", `${fmt(p.rpy[0], 2)} / ${fmt(p.rpy[1], 2)} / ${fmt(p.rpy[2], 2)} rad`],
+        ["height offset", `${fmt(p.height_offset_mm, 1)} mm (already in z)`],
+      ];
+      if (p.note) items.push(["note", esc(p.note)]);
+      steps.push({title: "Task logic: pick offset and final coordinates", status: "ok", items, raw: true});
+    } else {
+      steps.push({title: "Task logic: pick offset and final coordinates", status: "info", items: [["", "waiting for the trial script (older scripts do not report this)"]], raw: true});
+    }
+  }
+  if ((t.motions || []).length) {
+    const rows = t.motions.map(m => [esc(m.call), esc(m.detail || ""), m.dur_s === null ? "running" : fmt(m.dur_s, 1) + " s",
+      m.ok === null ? warnTxt("...") : m.ok ? ok("ok") : bad("error")]);
+    const st = t.motions.some(m => m.ok === false) ? "bad" : t.motions.some(m => m.ok === null) ? "info" : "ok";
+    steps.push({title: "Execution: arm motions", status: st, items: [], table: {head: ["call", "target", "time", ""], rows}, raw: true});
+  }
+  if (t.outcome) {
+    const s = t.outcome.success, txt = s === 1 || s === "1" ? ok("picked and placed") : s === 0 || s === "0" ? bad("failed") : warnTxt("excluded (not counted)");
+    const items = [["result", txt]];
+    if (t.outcome.notes) items.push(["notes", esc(t.outcome.notes)]);
+    steps.push({title: "Outcome", status: s === 1 || s === "1" ? "ok" : s === 0 || s === "0" ? "bad" : "warn", items, raw: true});
+  }
+  $("traceBadge").textContent = `#${t.id} ${t.time.slice(11)} ` + (t.found ? `${t.piece || ""} from ${t.camera || "?"}` : "nothing found");
+  $("traceBody").innerHTML = steps.map((s, i) => {
+    const items = (s.items || []).map(([k, v]) => `<span>${s.raw ? k : esc(k)}</span><span>${s.raw ? v : esc(v)}</span>`).join("");
+    const tb = s.table ? `<table><thead><tr>${s.table.head.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${
+      s.table.rows.map(r => `<tr>${r.map(c => `<td>${s.raw ? c : esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>` : "";
+    return `<div class="tstep ${s.status}"><h4><i>${i + 1}</i>${esc(s.title)}</h4>${items ? `<div class="tkv">${items}</div>` : ""}${tb}</div>`;
+  }).join("") + `<div class="note">detect ${fmt(t.detect_s, 2)} s, calibration id ${esc(t.cal_id || "-")}</div>`;
 }
 function renderBolt() {
   const b = S.bolt || {}, on = !!b.enabled;

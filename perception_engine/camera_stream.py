@@ -3,7 +3,7 @@
 The PyNiryo TCP server (port 40001) runs one command at a time, so while the arm moves no
 frame can be requested through it. The robot also runs a ROS bridge (WebSocket, port 9090)
 that accepts many clients at once; subscribing to the camera topic there keeps frames coming
-while the arm moves, and does not compete with robot_server.py or the scripts.
+while the arm moves, and does not compete with the engine's robot link or the scripts.
 
 Standard library only (a minimal WebSocket client), so nothing extra to install.
 
@@ -64,6 +64,18 @@ class RosCameraStream:
             if self._id <= after_id or self._jpeg is None:
                 return None, after_id
             return self._jpeg, self._id
+
+    def wait_frame_stamped(self, after_id, timeout=1.0):
+        """(jpeg_bytes, frame_id, arrival_time) for the first frame newer than after_id, or (None, after_id, 0).
+
+        Added for the perception engine: the arrival time lets it ignore frames from before the arm
+        settled (the wrist camera moves with the arm)."""
+        with self._cond:
+            if self._id <= after_id:
+                self._cond.wait(timeout)
+            if self._id <= after_id or self._jpeg is None:
+                return None, after_id, 0.0
+            return self._jpeg, self._id, self._t
 
     # ---- connection loop
     def _run(self):

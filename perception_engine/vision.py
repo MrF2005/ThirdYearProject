@@ -448,7 +448,7 @@ def split_touching(blob_mask, expected_area_px=None):
 
 
 def detect_objects(crop, hsv_table, mm_per_px=None, expected_mm=None, tolerance=0.20, shape="ANY",
-                   morph=5, min_area_px=150, ignore_corners=True, split=True, max_per_colour=10):
+                   morph=5, min_area_px=150, ignore_corners=True, split=True, max_per_colour=10, repair=False):
     """Every coloured piece on the workspace crop, one HSV mask per colour.
 
     hsv_table:   {"RED": (hsv_min, hsv_max, invert_hue), ...}; masks are separate, so pieces of
@@ -458,6 +458,7 @@ def detect_objects(crop, hsv_table, mm_per_px=None, expected_mm=None, tolerance=
                  of a piece's area. If None, only aspect and solidity are checked ('size unchecked').
     expected_mm: function (colour, shape) -> expected size in mm (default 38.5 for both shapes).
     shape:       "ANY", "SQUARE" or "CIRCLE": others are kept but marked rejected.
+    repair:      try to recover pieces the strict mask cut up (repair_rejected); needs mm_per_px.
 
     Returns (masks, detections). Detections include rejected blobs (ok False) with the reason,
     so a miss can be split into colour, shape and size failures. Accepted ones come first, then
@@ -490,6 +491,8 @@ def detect_objects(crop, hsv_table, mm_per_px=None, expected_mm=None, tolerance=
                     continue    # the marker rings sit in the crop corners and pass dark blue
                 d["ok"], d["reason"] = _judge(d, shape, mm_per_px, expected_mm, tolerance)
                 dets.append(d)
+    if repair and mm_per_px:
+        dets = repair_rejected(crop, masks, dets, hsv_table, mm_per_px, expected_mm, tolerance, shape, morph)
     dets.sort(key=lambda d: (not d["ok"], -d["area_px"]))
     k = 0
     for d in dets:
@@ -501,6 +504,140 @@ def detect_objects(crop, hsv_table, mm_per_px=None, expected_mm=None, tolerance=
     return masks, dets
 
 
+# ---------------------------------------------------------------- repair of cut-up pieces
+#
+# Added 1 Dec 2026. In clean light the wrist camera sees the blue square's top face at a median
+# saturation of ~104 against BLUE's minimum of 100, so about half the face drops out of the mask and
+# the rest is rejected as 'not one piece' (snap_20261201_150235; the 4 BLUE_SQUARE misses in
+# configs/piece_sizes.json). Lowering the global minimum does not work: with a colour cast the mat
+# reaches the same saturation (green leaks into the mat, sizes grow 1-3 mm).
+#
+# Instead, only a blob the strict mask REJECTS ('not one piece' or wrong size) is retried:
+#   * seed = the whole strict-mask component under it (before the watershed split)
+#   * the background is measured in a ring 0.8-1.3 piece widths out from the seed's edge (clear of
+#     the piece itself, other pieces excluded); grow threshold = max(REPAIR_S_FLOOR,
+#     95th percentile of the ring's saturation + REPAIR_S_MARGIN), and never at or above the strict
+#     minimum (then the mat is too saturated to tell apart and nothing is grown)
+#   * the seed grows only into same-hue pixels above that threshold, within 0.75 piece widths of
+#     the seed, and not into another piece
+#   * the result must pass the usual shape and size checks and be at most 1.6 x a piece's area
+# Accepted pieces are never touched, so a scene the strict mask already gets right is unchanged.
+# Repaired detections say so in their reason ('(repaired: ...)') and carry d["repair"].
+
+REPAIR_S_FLOOR = 50
+REPAIR_S_MARGIN = 15
+REPAIR_RING = (0.8, 1.3)     # background ring, in piece widths from the seed's edge
+REPAIR_REACH = 0.75          # how far the seed may grow, in piece widths
+REPAIR_MAX_AREA = 1.6        # x a piece's area
+
+
+def _hue_in(h, lo, hi, invert):
+    return ((h <= lo) | (h >= hi)) if invert else ((h >= lo) & (h <= hi))
+
+
+def piece_mask_all_colours(crop, morph=5):
+    """Every pixel any colour's strict mask (HSV_TUNED) calls a piece: excluded from repair backgrounds,
+    whatever colour the current target is."""
+    m = np.zeros(crop.shape[:2], bool)
+    for lo, hi, inv in HSV_TUNED.values():
+        m |= hsv_mask(crop, lo, hi, inv, morph) > 0
+    return cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+
+
+def repair_blob(crop, seed_contour, hsv_range, mm_per_px, exclude=(), morph=5, exclude_mask=None):
+    """Grow one strict-mask blob into the low-saturation part of its piece. Returns (contour, info);
+    contour is None if nothing could be grown (info["why"] says why).
+
+    The background is the ring's pixels IN THIS COLOUR'S HUE BAND (other pieces excluded): the
+    question is whether the mat, at this hue, ever gets as saturated as the pixels being added. If
+    the ring has almost no pixels of this hue, the mat cannot leak into the mask, and the floor is used."""
+    lo, hi, inv = hsv_range
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    H, S, Vv = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    hue = _hue_in(H, lo[0], hi[0], inv) & (Vv >= lo[2]) & (Vv <= hi[2])
+    piece = 38.5 / mm_per_px
+    seed = np.zeros(S.shape, np.uint8)
+    cv2.drawContours(seed, [seed_contour], -1, 1, -1)
+    dist = cv2.distanceTransform((1 - seed).astype(np.uint8), cv2.DIST_L2, 5)
+    excl = np.zeros(S.shape, bool) if exclude_mask is None else exclude_mask & (seed == 0)
+    for oc in exclude:
+        m = np.zeros(S.shape, np.uint8)
+        cv2.drawContours(m, [oc], -1, 1, -1)
+        excl |= cv2.dilate(m, np.ones((5, 5), np.uint8)) > 0
+    ring = (dist >= REPAIR_RING[0] * piece) & (dist <= REPAIR_RING[1] * piece) & ~excl
+    if ring.sum() < 50:
+        return None, {"why": "no background around it"}
+    bg = S[ring & hue]
+    thr = max(REPAIR_S_FLOOR, float(np.percentile(bg, 95)) + REPAIR_S_MARGIN if bg.size >= 30 else 0.0)
+    if thr >= lo[1]:
+        return None, {"why": f"background too saturated (grow threshold {thr:.0f})", "thr": round(thr)}
+    allowed = ((hue & (S >= thr) & (dist <= REPAIR_REACH * piece) & ~excl) | (seed > 0)).astype(np.uint8)
+    grown, kernel = seed, np.ones((3, 3), np.uint8)
+    for _ in range(int(np.ceil(REPAIR_REACH * piece))):
+        nxt = cv2.dilate(grown, kernel) & allowed
+        if np.array_equal(nxt, grown):
+            break
+        grown = nxt
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (max(3, morph | 1),) * 2)
+    grown = cv2.morphologyEx(grown * 255, cv2.MORPH_CLOSE, k)
+    grown = cv2.morphologyEx(grown, cv2.MORPH_OPEN, k)
+    cs = cv2.findContours(grown, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2]
+    if not cs:
+        return None, {"why": "nothing left", "thr": round(thr)}
+    c = max(cs, key=cv2.contourArea)
+    if cv2.contourArea(c) > REPAIR_MAX_AREA * piece * piece:
+        return None, {"why": "grew too large", "thr": round(thr)}
+    return c, {"thr": round(thr), "added_px": int(cv2.contourArea(c) - cv2.contourArea(seed_contour))}
+
+
+def repair_rejected(crop, masks, dets, hsv_table, mm_per_px, expected_mm, tolerance, shape, morph=5):
+    """detect_objects() helper: retry rejected blobs with repair_blob(). Returns the new detection list."""
+    h, w = crop.shape[:2]
+    out, done = list(dets), set()
+    all_pieces = None
+    for d in dets:
+        if d["ok"] or not (d["reason"].startswith("not one piece") or d["reason"].startswith("size")):
+            continue
+        n, lab = cv2.connectedComponents(masks[d["color"]])
+        inside = np.zeros(lab.shape, np.uint8)
+        cv2.drawContours(inside, [d["contour"]], -1, 1, -1)
+        ids = np.unique(lab[(inside > 0) & (lab > 0)])
+        if len(ids) != 1 or (d["color"], int(ids[0])) in done:
+            continue
+        cid = int(ids[0])
+        done.add((d["color"], cid))
+        comp = (lab == cid).astype(np.uint8)
+        seed_c = max(cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2], key=cv2.contourArea)
+
+        def in_comp(o):
+            x, y = (int(min(max(round(v), 0), lim - 1)) for v, lim in zip(o["centre_px"], (w, h)))
+            return o["color"] == d["color"] and lab[y, x] == cid
+        parts = [o for o in dets if in_comp(o)]
+        if not parts or any(o["ok"] for o in parts):
+            continue                      # part of it is already an accepted piece: leave it alone
+        others = [o["contour"] for o in dets if o not in parts]
+        if all_pieces is None:
+            all_pieces = piece_mask_all_colours(crop, morph)
+        c, info = repair_blob(crop, seed_c, hsv_table[d["color"]], mm_per_px, others, morph,
+                              exclude_mask=all_pieces & ~(cv2.dilate(comp, np.ones((5, 5), np.uint8)) > 0))
+        if c is None:
+            for o in parts:
+                o["repair"] = info
+            continue
+        nd = _describe(c, d["color"], w, h, False)
+        if nd is None:
+            continue
+        nd["ok"], nd["reason"] = _judge(nd, shape, mm_per_px, expected_mm, tolerance)
+        nd["repair"] = info
+        if nd["ok"]:
+            nd["reason"] += f" (repaired: {d['reason'].split(' (')[0]})"
+            out = [o for o in out if o not in parts] + [nd]
+        else:
+            for o in parts:
+                o["repair"] = dict(info, why=f"grown blob rejected: {nd['reason']}")
+    return out
+
+
 def _describe(c, colour, w, h, was_split):
     m = cv2.moments(c)
     if m["m00"] == 0:
@@ -508,7 +645,11 @@ def _describe(c, colour, w, h, was_split):
     cx, cy = m["m10"] / m["m00"], m["m01"] / m["m00"]
     d = shape_features(c)
     d["shape"], d["votes"] = classify_shape(d)
-    d.update(color=colour, x_rel=cx / w, y_rel=cy / h, split=was_split, contour=c, centre_px=(cx, cy))
+    # The marker centres are warped to crop pixels 0 and w-1 (h-1), so a position between the markers is
+    # cx / (w - 1). pyniryo divides by w, which under-reads by up to one crop pixel at the far edge
+    # (0.84 mm on the wrist crop, 0.42 mm on the Bolt's). Changed 1 Dec 2026 (perception engine).
+    d.update(color=colour, x_rel=cx / max(w - 1, 1), y_rel=cy / max(h - 1, 1), split=was_split, contour=c,
+             centre_px=(cx, cy))
     return d
 
 

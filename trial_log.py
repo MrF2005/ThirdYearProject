@@ -1,6 +1,7 @@
 """Shared results.csv columns and prompts for runTrials.py and test_local_all.py (4 Dec 2026).
 
-Both pipelines (ThirdYearProject = original, TempCode = perception engine) write the same columns, so
+Both pipelines (the perception engine here, the original in ../OriginalPipeline, a worktree at tag
+original-final) write the same columns, so
 ABBA blocks from the two can be read as one table:
 
     pipeline    original | engine
@@ -24,7 +25,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 
-PIPELINE = "original"
+PIPELINE = "engine"
 ROOT = Path(__file__).resolve().parent
 BASE_FIELDS = ["timestamp", "condition", "workspace", "trial", "shape_filter", "color_filter",
                "found", "found_shape", "found_color", "est_x_mm", "est_y_mm", "est_z_mm",
@@ -118,3 +119,40 @@ def ask_miss_dir():
     a = input("  Which way was the grip off? 1-4 = towards that marker, s = slipped (centred), "
               "u = unsure, Enter = skip: ").strip().lower()
     return MISS_DIRS.get(a[:1], "") if a else ""
+
+
+# ------------------------------------------------------------------ perception engine only
+
+def engine_info(perception):
+    """(cal_id, bolt_frame) from the engine's report of the last detection."""
+    r = getattr(perception, "last_report", None) or {}
+    g = getattr(perception, "geom", None) or {}
+    bolt = (r.get("cameras") or {}).get("bolt") or {}
+    wh = bolt.get("frame_wh")
+    return r.get("cal_id") or g.get("cal_id") or "", (f"{wh[0]}x{wh[1]}" if wh else "")
+
+
+def bolt_size_problem(report):
+    """A message if the Bolt frames used were smaller than the engine asked for, else ''.
+
+    2 Dec 2026: after a USB reconnect AVFoundation delivered 1920x1080 for 18 trials although 3840x2160
+    was asked for. With --require-4k (the default) the trial is stopped before the pick and excluded."""
+    bolt = ((report or {}).get("cameras") or {}).get("bolt") or {}
+    got, asked = bolt.get("frame_wh"), bolt.get("asked_wh")
+    if got and asked and (got[0] < asked[0] or got[1] < asked[1]):
+        return (f"Femto Bolt frames are {got[0]}x{got[1]}, not the {asked[0]}x{asked[1]} the engine asked for. "
+                "Restart the engine (Ctrl+C, start it again) or replug the Bolt, and check its start-up line. "
+                "Use --no-require-4k to run anyway.")
+    return ""
+
+
+def log_event(event, data, log_dir=Path("logs/engine")):
+    """One JSON line ({"event": ..., ...}) in logs/engine/<date>.jsonl, next to the trial reports."""
+    try:
+        Path(log_dir).mkdir(parents=True, exist_ok=True)
+        rec = {"event": event, "time": datetime.now().isoformat(timespec="seconds"), "session_id": SESSION_ID}
+        rec.update(data)
+        with (Path(log_dir) / f"{datetime.now():%Y%m%d}.jsonl").open("a") as f:
+            f.write(json.dumps(rec, default=str) + "\n")
+    except OSError as e:
+        print(f"(could not write {event} to {log_dir}: {e})")

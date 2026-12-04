@@ -1,22 +1,32 @@
 """Runner: wires the three layers together and logs results.csv.
 
+Perception engine (1 Dec 2026): detection runs in scripts/perception_engine.py, which must be running
+(start_ned2.sh starts it). This script only asks it for a detection, then does task logic and
+execution as before. Same flags, same results.csv columns. New:
+    --wrist-frames tcp|ros  where wrist frames for detection come from (default tcp, as before)
+    --recovery clahe+retinex  lighting recovery on the workspace crop (grayworld, retinex, clahe, gammaN)
+    --no-repair             do not retry pieces the strict colour mask cut up
+    --bolt-dx/--bolt-dy     pick offset for Bolt positions (default: configs/pick_offsets.json)
+Every row's notes end with the calibration id and engine version ('cal ab12cd, engine-1'), and every
+trial's full report (both cameras' estimates, scores, robot positions) goes to logs/engine/<date>.jsonl.
+
 Fixed target (one object type for every trial):
     python3 scripts/runTrials.py --trials 10 --condition baseline --shape square --color red --speed 50
 
 Interactive scene (-i): set up a scene with several pieces, then type the target before each trial,
 e.g. "red square", "blue circle", "green" (any shape), "circle" (any colour) or "any".
-Enter repeats the last target, q quits. Works with --perception robot or local.
+Enter repeats the last target, q quits. Works with every --perception mode.
     python3 scripts/runTrials.py -i --condition scene_5pieces --speed 50
     python3 scripts/runTrials.py -i --condition scene_5pieces --speed 50 --perception local
 
 Second camera (Orbbec Femto Bolt above the mat, added 1 Dec 2026):
-    --perception bolt   local detection on the Bolt's frames only (BoltPerception)
+    --perception bolt   local detection on the Bolt's frames only
     --perception dual   both cameras look; each piece gets an accuracy score per camera and the
-                        pick uses the camera with the higher score (DualPerception). Scores, both
-                        cameras' estimates and the outcome go to logs/dual/<date>.jsonl.
+                        pick uses the camera with the higher score. Scores, both cameras'
+                        estimates and the outcome go to logs/engine/<date>.jsonl.
     python3 scripts/runTrials.py --trials 10 --condition dual_baseline --shape square --color red --speed 50 --perception dual
-Options: --bolt-res 3840x2160 (default) or 1920x1080, --bolt-index N (default: found by its 4K mode),
---frames 5 (frames per camera per detection), --min-score 0 (dual: refuse to pick below this score).
+Options: --frames N (frames per camera per detection; default 5 for dual, 1 for local/bolt, as before),
+--min-score 0 (dual: refuse to pick below this score). The Bolt's resolution is set on the engine.
 """
 import argparse
 import csv
@@ -34,8 +44,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
-from execution.connection import connect
-from perception import Perception, LocalPerception
+from execution.connection import connect, connect_engine
+from perception_engine import pipeline
+from perception_engine.client import EnginePerception, log_trial, run_tag
 from task_logic import TaskLogic
 from execution import Executor, record_pose, ensure_ready
 import trial_log
@@ -43,7 +54,7 @@ import trial_log
 RESULTS_FILE = Path("results.csv")
 UNLIMITED = 10 ** 6
 # 4 Dec 2026: the 17 old columns plus pipeline, version, session_id, cal_id, bolt_frame, roll_deg,
-# pitch_deg and miss_dir (trial_log.py, shared with TempCode so A/B rows line up)
+# pitch_deg and miss_dir (trial_log.py, shared with ThirdYearProject so A/B rows line up)
 FIELDS = trial_log.RESULT_FIELDS
 
 
@@ -108,58 +119,32 @@ def matches(det, shape, colours):
     return (shape == "any" or got_shape == shape) and (colours[0] == "any" or got_colour == colours[0])
 
 
-def start_bolt(args):
-    from perception.bolt_camera import BoltCamera
-    w, h = (int(v) for v in args.bolt_res.lower().split("x"))
-    return BoltCamera(index=args.bolt_index, width=w, height=h).start()
-
-
-def log_dual(perception, row, args):
-    """One JSON line per trial with everything the dual perception measured, plus the outcome."""
-    from perception.dual_perception import log_trial
-    log_trial(perception, row, args.perception, args.frames)
+def make_logic(args):
+    logic = TaskLogic(args.dx, args.dy)
+    if args.bolt_dx is not None or args.bolt_dy is not None:
+        bx, by = logic.offset_for("bolt")
+        logic.offsets["bolt"] = (bx if args.bolt_dx is None else args.bolt_dx, by if args.bolt_dy is None else args.bolt_dy)
+    return logic
 
 
 def run(robot, args):
     ensure_ready(robot, args.workspace)
-    camera = None
-    if args.perception == "local":
-        perception = LocalPerception(robot, args.workspace, args.shape, args.color, args.height_offset,
-                                     tolerance=args.size_tol)
-        print(perception.describe())
-    elif args.perception in ("bolt", "dual"):
-        camera = start_bolt(args)
-        args._bolt_cam = camera                    # its actual frame size goes in results.csv
-        if args.perception == "bolt":
-            from perception.bolt_perception import BoltPerception
-            perception = BoltPerception(robot, args.workspace, camera, args.shape, args.color,
-                                        args.height_offset, tolerance=args.size_tol)
-        else:
-            from perception.dual_perception import DualPerception
-            perception = DualPerception(robot, args.workspace, camera, args.shape, args.color,
-                                        args.height_offset, tolerance=args.size_tol, frames=args.frames,
-                                        min_score=args.min_score)
-        print(perception.describe())
-    else:
-        perception = Perception(robot, args.workspace, args.shape, args.color, args.height_offset)
-    try:
-        trials(robot, args, perception)
-    finally:
-        if camera is not None:
-            camera.stop()
+    perception = EnginePerception(robot, args.perception, args.workspace, args.shape, args.color,
+                                  args.height_offset, tolerance=args.size_tol, frames=args.frames,
+                                  min_score=args.min_score, wrist_frames=args.wrist_frames,
+                                  recovery=pipeline.parse_recovery(args.recovery, args.recovery_on),
+                                  repair=not args.no_repair)
+    print(perception.describe())
+    trials(robot, args, perception)
 
 
 def trials(robot, args, perception):
-    logic = TaskLogic(args.dx, args.dy)
+    logic = make_logic(args)
+    print(logic.describe())
     execution = Executor(robot, args.speed)
-    # 4 Dec 2026: calibration id (same hash as the perception engine's), read once for the run
-    try:
-        cal_id = trial_log.cal_id_for(robot, args.workspace)
-    except Exception as e:
-        print(f"Could not read the calibration id: {e}")
-        cal_id = ""
-    print(f"Session {trial_log.SESSION_ID}, {trial_log.PIPELINE} pipeline, {trial_log.version()}, calibration id {cal_id}")
-    bolt_cam = getattr(args, "_bolt_cam", None)
+    print(f"Session {trial_log.SESSION_ID}, {trial_log.PIPELINE} pipeline, {trial_log.version()}")
+    trial_log.log_event("run_start", {"script": "runTrials.py", "args": vars(args), "version": trial_log.version(),
+                                     "pick_offsets_mm": logic.offsets, "engine_describe": perception.describe()})
 
     trial_log.prepare_results(RESULTS_FILE)
     new_file = not RESULTS_FILE.exists()
@@ -188,15 +173,24 @@ def trials(robot, args, perception):
                    "shape_filter": shape, "color_filter": "+".join(colours),
                    "found": 0, "success": "", "notes": ""}
             t_start = time.time()
+            attempted = False
             det = plan = None
-            if hasattr(perception, "last_report"):
-                perception.last_report = None
+            perception.last_report = None
             try:
                 execution.go_to_observation()          # execution
                 det = perception.detect()              # perception
                 row["detect_s"] = det.detect_s
                 row["found"] = int(det.found)
+                # 4 Dec 2026: never pick with a Bolt that dropped to 1080p (2 Dec: 18 trials did)
+                problem = trial_log.bolt_size_problem(perception.last_report) if args.require_4k else ""
+                if problem:
+                    print("  STOPPED: " + problem)
+                    raise RuntimeError("Bolt not at 4K")
                 plan = logic.decide(det)               # task logic
+                row["_offset"] = logic.last_offset
+                row["_offsets"] = {c: list(v) for c, v in logic.offsets.items()}
+                if hasattr(perception, "report_plan"):
+                    perception.report_plan(plan, logic.last_offset)
                 if plan is None:
                     print("  No object detected." + (f" ({det.note})" if det.note else ""))
                     row["success"], row["notes"] = 0, ("not detected " + det.note).strip()
@@ -210,6 +204,7 @@ def trials(robot, args, perception):
                     if args.interactive and not matches(det, shape, colours):
                         print(f"  WARNING: asked for {colours[0]} {shape}, detected {det.color} {det.shape}")
                         row["notes"] += " | WRONG PIECE"
+                    attempted = True
                     execution.pick_and_place(plan)     # execution
                     execution.go_to_observation()
                     row["success"] = ask_success()
@@ -219,20 +214,23 @@ def trials(robot, args, perception):
                 print("\nInterrupted.")
                 break
             except Exception as e:
-                print(f"  ERROR: {e}")
-                row["notes"], row["success"] = f"error: {e}", 0
+                # 2 Dec 2026: an error before the pick started is excluded, not a failed pick
+                print(f"  ERROR: {e}" + ("" if attempted else "  (no pick attempted: logged as excluded)"))
+                row["notes"] = f"error: {e}" + ("" if attempted else " (excluded: no pick attempted)")
+                row["success"] = 0 if attempted else ""
             finally:
                 row["total_s"] = round(time.time() - t_start, 2)
                 note = input("  Optional note (Enter to skip): ").strip()
                 if note:
                     row["notes"] = (row["notes"] + " " + note).strip()
-                if cal_id:
-                    row["notes"] = (row["notes"] + f" | cal {cal_id}").strip(" |")
-                frame = f"{bolt_cam.width}x{bolt_cam.height}" if bolt_cam is not None else ""
-                row.update(trial_log.extras(cal_id, frame, plan=plan, det=det if det is not None and det.found else None))
+                row["notes"] = (row["notes"] + run_tag(perception)).strip(" |")
+                cal_id, bolt_frame = trial_log.engine_info(perception)
+                row.update(trial_log.extras(cal_id, bolt_frame, plan=plan, det=det if det is not None and det.found else None))
                 writer.writerow({k: v for k, v in row.items() if k in FIELDS})
                 f.flush()
-                log_dual(perception, row, args)
+                log_trial(perception, row, args.perception, args.frames)
+                if hasattr(perception, "report_outcome"):
+                    perception.report_outcome(row["success"], row["notes"])
     rows = [r for r in csv.DictReader(RESULTS_FILE.open())
             if r["condition"] == args.condition and r["success"] != ""]
     if rows:
@@ -261,17 +259,28 @@ def main():
     ap.add_argument("--color", nargs="+", default=None, choices=["any", "red", "green", "blue"])
     ap.add_argument("--height-offset", type=float, default=-0.0055)
     ap.add_argument("--speed", type=int, default=50, help="percent of the arm's top speed (default 50, as in every comparison run)")
-    ap.add_argument("--dx", type=float, default=0.0)
-    ap.add_argument("--dy", type=float, default=0.0, help="pick offset y, mm (0 since the 1 Dec hand recalibration)")
+    ap.add_argument("--dx", type=float, default=None, help="wrist pick offset x, mm (default: configs/pick_offsets.json)")
+    ap.add_argument("--dy", type=float, default=None, help="wrist pick offset y, mm (default: configs/pick_offsets.json)")
+    ap.add_argument("--bolt-dx", type=float, default=None, help="Bolt pick offset x, mm (default: configs/pick_offsets.json)")
+    ap.add_argument("--bolt-dy", type=float, default=None, help="Bolt pick offset y, mm (default: configs/pick_offsets.json)")
     ap.add_argument("--perception", choices=["robot", "local", "bolt", "dual"], default="robot",
                     help="robot: Niryo onboard detection; local: detection on this Mac with the size filter; "
                          "bolt: local detection on the Femto Bolt; dual: both cameras, pick with the higher "
                          "accuracy score")
     ap.add_argument("--size-tol", type=float, default=0.20, help="local/bolt/dual: +/- fraction on piece size")
-    ap.add_argument("--bolt-res", default="3840x2160", help="bolt/dual: Bolt capture resolution")
-    ap.add_argument("--bolt-index", type=int, help="bolt/dual: camera index (default: found by its 4K mode)")
-    ap.add_argument("--frames", type=int, default=5, help="dual: frames per camera for each detection")
-    ap.add_argument("--min-score", type=float, default=0.0, help="dual: do not pick below this accuracy score")
+    ap.add_argument("--frames", type=int, default=None,
+                    help="frames per camera for each detection (default: 5 for dual, 1 for local/bolt)")
+    ap.add_argument("--min-score", type=float, default=0.0, help="do not pick below this accuracy score (scored modes)")
+    ap.add_argument("--wrist-frames", choices=["tcp", "ros"], default="tcp",
+                    help="wrist frames for detection: tcp (robot call, as before) or ros (stream, after settling)")
+    ap.add_argument("--recovery", default="none",
+                    help="lighting recovery on the workspace crop: none, or e.g. clahe, retinex, grayworld+clahe, gamma1.2")
+    ap.add_argument("--recovery-on", choices=pipeline.RECOVERY_PLACES, default="crop",
+                    help="where --recovery runs: crop (after the markers, fast), frame (whole frame before the "
+                         "markers, as the original pipeline) or auto (crop, and whole frame if the markers are lost)")
+    ap.add_argument("--no-require-4k", dest="require_4k", action="store_false",
+                    help="pick even if the Bolt delivers smaller frames than the engine asked for")
+    ap.add_argument("--no-repair", action="store_true", help="do not retry pieces the strict colour mask cut up")
     args = ap.parse_args()
     if args.trials is None:
         args.trials = UNLIMITED if args.interactive else 10
@@ -285,7 +294,8 @@ def main():
                  "or use -i to type the target each trial")
     args.shape = args.shape or "any"
     args.color = args.color or ["any"]
-    robot = connect(args.host)
+    pipeline.parse_recovery(args.recovery, args.recovery_on)   # fail early on a typo
+    robot = connect(args.host) if args.record else connect_engine(args.host)
     try:
         record_pose(robot, args.record) if args.record else run(robot, args)
     finally:

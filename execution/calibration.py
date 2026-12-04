@@ -33,8 +33,13 @@ def calibrate_robot(robot, force=False):
         robot.set_learning_mode(False)
         time.sleep(0.5)
     if force and not needs:
-        print("Requesting new calibration...")
-        robot.request_new_calibration()
+        # 2 Dec 2026: pyniryo 1.2.5 (TCP) has no request_new_calibration, and calibrate_auto does
+        # nothing while the robot reports it is calibrated, so a forced calibration can't be done
+        # from here. Carry on with the rest instead of crashing.
+        print("Can't force a joint calibration through PyNiryo while the robot reports it is calibrated.")
+        print("To force one: Niryo Studio's new-calibration option (close Studio afterwards).")
+        print("Skipping the joint calibration and carrying on.")
+        return None
 
     print("Auto-calibrating (the arm moves, about 30-60 s)...")
     t0 = time.time()

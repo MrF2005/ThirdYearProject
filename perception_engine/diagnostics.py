@@ -1,4 +1,4 @@
-"""PERCEPTION layer, diagnostics side: camera frame, marker and workspace images, detection sweep.
+"""PERCEPTION ENGINE layer, diagnostics side: camera frame, marker and workspace images, detection sweep.
 
 Never moves the arm. Moving to the observation pose is the runner's job (execution layer).
 """

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Piece size calibration for LocalPerception's size filter.
+Piece size calibration for the wrist camera's size filter (perception engine, wrist profile).
 
 The camera measures the Vision Set pieces larger than their true 38.5 mm (it sees a side
 face, the top face is closer to the camera than the mat, and edges blur). So the size
@@ -12,7 +12,7 @@ filter's expected size is measured here, in CLEAN conditions, and then frozen:
   expected size = mean of all width and height samples for that piece
 
 Writes:
-  configs/piece_sizes.json      expected size per piece (LocalPerception loads this)
+  configs/piece_sizes.json      expected size per piece (the engine's wrist profile loads this)
   logs/size_calibration.csv     every raw sample, for the report
 
 The arm only moves to the observation pose. Nothing is picked.
@@ -41,9 +41,9 @@ sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
 from execution import Executor, ensure_ready
-from execution.connection import connect
-from perception import LocalPerception
-from perception.local_detector import PIECE_SIZE_MM, SIZES_FILE
+from execution.connection import connect_engine
+from perception_engine.client import EngineCamera
+from perception_engine.profiles import PIECE_SIZE_MM, SIZES_FILE
 
 RAW_FILE = Path("logs/size_calibration.csv")
 RAW_FIELDS = ["session_id", "timestamp", "workspace", "piece", "position", "frame",
@@ -94,7 +94,7 @@ def measure(lp, colour, shape, frames, pause):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Calibrate the expected piece sizes for LocalPerception")
+    ap = argparse.ArgumentParser(description="Calibrate the expected piece sizes for the wrist camera")
     ap.add_argument("--host", default="10.30.18.12")
     ap.add_argument("--workspace", default="Test_2")
     ap.add_argument("--pieces", nargs="+", default=ALL_PIECES, choices=ALL_PIECES)
@@ -111,7 +111,7 @@ def main():
         lighting = input("Lighting and conditions, e.g. 'ceiling lights on, blinds down, 14:10' "
                          "(should match the clean baseline): ").strip()
 
-    robot = connect(args.host)
+    robot = connect_engine(args.host)
     results = {}
     try:
         ensure_ready(robot, args.workspace)
@@ -119,7 +119,7 @@ def main():
             print("Moving to the observation pose...")
             Executor(robot, args.speed).go_to_observation()
             time.sleep(1.0)
-        lp = LocalPerception(robot, args.workspace)
+        lp = EngineCamera(robot, "wrist", args.workspace)
         print(f"Workspace {args.workspace}: {lp.ws_short_mm:.1f} mm short side, {lp.mm_per_px:.3f} mm/px")
         print("Keep the mat clear apart from the ONE piece being measured, and your hands out of view.\n")
 
@@ -210,7 +210,7 @@ def main():
         print(f"{k:<14}{v['mean_mm']:>7.1f}{v['std_mm']:>6.1f}{v['min_mm']:>7.1f}{v['max_mm']:>7.1f}{v['n']:>4}"
               f"   {lo:.1f}-{hi:.1f}{flag}")
     print(f"\nSaved {SIZES_FILE} and raw samples to {RAW_FILE}.")
-    print("LocalPerception (runTrials.py --perception local) now uses these sizes.")
+    print("The perception engine (runTrials.py --perception local/dual) uses these sizes from the next detection.")
 
 
 if __name__ == "__main__":

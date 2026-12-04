@@ -49,6 +49,8 @@ def find_bolt(max_index=4, log=print):
 class BoltCamera:
     def __init__(self, index=None, width=3840, height=2160, log=print, stale_after=1.0):
         self.index, self.width, self.height, self.log = index, int(width), int(height), log
+        self.req_w, self.req_h = int(width), int(height)    # what we ask for (width/height = what we get)
+        self.size_warning = ""
         self.stale_after = stale_after
         self._cap = None
         self._frame, self._id, self._t = None, 0, 0.0
@@ -60,7 +62,8 @@ class BoltCamera:
 
     @property
     def label(self):
-        return f"Femto Bolt RGB (index {self.index}, {self.width}x{self.height})"
+        asked = "" if (self.width, self.height) == (self.req_w, self.req_h) else f", asked {self.req_w}x{self.req_h}"
+        return f"Femto Bolt RGB (index {self.index}, {self.width}x{self.height}{asked})"
 
     # ---- public
     def start(self):
@@ -96,29 +99,63 @@ class BoltCamera:
                 return None, after_id
             return self._frame, self._id
 
+    def wait_frame_stamped(self, after_id=0, timeout=2.0):
+        """(frame, frame_id, capture_time) for the first frame newer than after_id, or (None, after_id, 0)."""
+        with self._cond:
+            if self._id <= after_id:
+                self._cond.wait(timeout)
+            if self._id <= after_id or self._frame is None:
+                return None, after_id, 0.0
+            return self._frame, self._id, self._t
+
     def latest(self):
         with self._cond:
             return self._frame, self._id
 
     # ---- capture
-    def _open(self, timeout=6.0):
-        """Open and wait for the first good frame (AVFoundation drops a few after a resolution change)."""
-        cap = cv2.VideoCapture(self.index, cv2.CAP_AVFOUNDATION)
-        if not cap.isOpened():
-            cap.release()
-            return False
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-        t_end = time.perf_counter() + timeout
-        while time.perf_counter() < t_end:
-            ok, frame = cap.read()
-            if ok and frame is not None:
-                self._cap = cap
-                self.height, self.width = frame.shape[:2]
-                self._publish(frame)
-                return True
-            time.sleep(0.05)
-        cap.release()
+    def _open(self, timeout=6.0, tries=3):
+        """Open and wait for the first good frame (AVFoundation drops a few after a resolution change).
+
+        2 Dec 2026: always asks for the requested size (not the last size received), and checks the
+        size of the frames that actually arrive. Just after a USB reconnect AVFoundation can hand
+        out the camera's default 1920x1080 although 3840x2160 was asked for (2 Dec: px/mm halved
+        for 18 trials and nothing said so), so a wrong size is retried after a pause, and if it
+        persists the camera is used with a WARNING in the log, in self.size_warning and the label."""
+        for attempt in range(1, tries + 1):
+            cap = cv2.VideoCapture(self.index, cv2.CAP_AVFOUNDATION)
+            if not cap.isOpened():
+                cap.release()
+                return False
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.req_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.req_h)
+            frame = None
+            t_end = time.perf_counter() + timeout
+            while time.perf_counter() < t_end:
+                ok, f = cap.read()
+                if ok and f is not None:
+                    frame = f
+                    break
+                time.sleep(0.05)
+            if frame is None:
+                cap.release()
+                return False
+            got = (frame.shape[1], frame.shape[0])
+            if got != (self.req_w, self.req_h) and attempt < tries:
+                self.log(f"Femto Bolt: asked for {self.req_w}x{self.req_h}, got {got[0]}x{got[1]}; "
+                         f"retrying in 1.5 s ({attempt}/{tries - 1})")
+                cap.release()
+                time.sleep(1.5)
+                continue
+            self._cap = cap
+            self.width, self.height = got
+            if got != (self.req_w, self.req_h):
+                self.size_warning = (f"capturing at {got[0]}x{got[1]}, not the {self.req_w}x{self.req_h} asked for: "
+                                     "restart the engine (close other apps using the camera first)")
+                self.log("WARNING Femto Bolt: " + self.size_warning)
+            else:
+                self.size_warning = ""
+            self._publish(frame)
+            return True
         return False
 
     def _publish(self, frame):
@@ -147,6 +184,20 @@ class BoltCamera:
                 if self._cap is not None:
                     self._cap.release()
                     self._cap = None
+                # 2 Dec 2026: the index can change when USB devices reconnect (unplugging a monitor
+                # from the dock did it), so look for the Bolt again instead of reopening the old
+                # index, which may now be another camera or nothing.
+                idx = find_bolt(log=self.log)
+                if idx is None:
+                    self.error = "Femto Bolt not found (no camera delivers 3840x2160 yet); retrying"
+                    self.log("Femto Bolt: " + self.error)
+                    self._stop.wait(2.0)
+                    continue
+                if idx != self.index:
+                    self.log(f"Femto Bolt: now on index {idx} (was {self.index})")
+                    self.index = idx
                 if not self._open():
                     self.error = "camera gave no frames"
                     self._stop.wait(2.0)
+                else:
+                    self.log(f"Femto Bolt: back, capturing on index {self.index} at {self.width}x{self.height}")

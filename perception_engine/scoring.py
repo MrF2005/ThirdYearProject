@@ -1,9 +1,9 @@
-"""PERCEPTION layer: an 'accuracy score' for one camera's view of one piece. No robot calls.
+"""PERCEPTION ENGINE layer: an 'accuracy score' for one camera's view of one piece. No robot calls.
 
 Added 1 Dec 2026 for the two-camera setup (wrist camera + Orbbec Femto Bolt above the mat).
 Both cameras' crops are warped to the same workspace frame, so their detections can be compared
 piece by piece; the score says how much to trust each camera's position for a given piece, and
-the execution layer picks with the camera that scores higher (perception/dual_perception.py).
+the pick uses the camera that scores higher (perception_engine/fusion.py).
 
 The score is a PREDICTION of accuracy from things that can be measured at run time; there is no
 ground truth when it is computed. Whether it really predicts pick success / localisation error is
@@ -24,6 +24,7 @@ Components, each 0-1 (1 = no sign of a problem):
   stability   over several frames: position spread (mm) and how often the piece was found at all.
               exp(-spread / 1 mm) x (frames seen / frames looked at). Needs 2+ frames.
   resolution  source-image pixels per mm on the mat (from the marker quadrilateral): 3 px/mm -> 1.
+              Logged and used as a tie-break only (weight 0, see WEIGHTS).
 
 Total = weighted geometric mean of the available components x 100. A geometric mean means one
 very bad component (say a washed-out piece) pulls the whole score down, which is what we want for
@@ -35,8 +36,13 @@ import math
 import cv2
 import numpy as np
 
+# 1 Dec 2026 (perception engine): resolution no longer counts towards the score. It is a constant per
+# camera (wrist 0.51, Bolt 1.00 in every logged row), so it put the wrist ~5 points down whatever the
+# piece looked like, and the Bolt won 56 of 58 dual trials. It is still computed and logged, and
+# breaks ties: if two cameras are within TIE_POINTS, the one with more pixels per mm is picked.
 WEIGHTS = {"shape": 1.0, "size": 1.0, "solidity": 0.5, "colour": 0.75, "exposure": 1.0,
-           "stability": 1.5, "resolution": 0.5}
+           "stability": 1.5, "resolution": 0.0}
+TIE_POINTS = 2.0        # scores this close count as a tie (resolution decides)
 FLOOR = 0.02            # lowest value a component counts as (log 0 is undefined)
 RES_FULL_PX_MM = 3.0    # source px per mm that scores 1 for resolution
 STAB_MM = 1.0           # spread (mm) at which stability falls to 1/e
@@ -131,7 +137,7 @@ def workspace_mm(det, crop_shape, mm_per_px):
     """Piece centre in mm from the crop's top-left corner (marker 1), or crop px if no scale."""
     h, w = crop_shape[:2]
     k = mm_per_px or 1.0
-    return det["x_rel"] * w * k, det["y_rel"] * h * k
+    return det["x_rel"] * (w - 1) * k, det["y_rel"] * (h - 1) * k     # x_rel spans pixels 0..w-1
 
 
 def build_tracks(views, mm_per_px):
@@ -284,6 +290,14 @@ class ScoreBoard:
         return match_cameras(per_cam)
 
 
+def best_camera(cams, tie=TIE_POINTS):
+    """Camera with the highest score; within `tie` points of the top, the higher resolution wins."""
+    top = max(e["score"] for e in cams.values())
+    close = [c for c, e in cams.items() if e["score"] >= top - tie]
+    res = lambda c: (cams[c].get("components") or {}).get("px_per_mm") or 0.0
+    return max(close, key=lambda c: (res(c), cams[c]["score"]))
+
+
 def match_cameras(per_cam, agree_mm=AGREE_MM):
     """Rows of pieces matched across cameras (same colour and shape, within agree_mm).
 
@@ -312,7 +326,7 @@ def match_cameras(per_cam, agree_mm=AGREE_MM):
                     used[other].add(best_j)
                     row["cams"][other] = per_cam[other][best_j]
                     row["diff_mm"] = best_d
-            row["best"] = max(row["cams"], key=lambda c: row["cams"][c]["score"])
+            row["best"] = best_camera(row["cams"])
             rows.append(row)
     rows.sort(key=lambda r: r["piece"])
     return rows

@@ -39,7 +39,7 @@ from execution.connection import connect
 
 from execution import Executor, ensure_ready, record_pose
 from execution.calibration import calibrate_robot, calibrate_workspace
-from perception import Perception
+from perception_engine.detector import Perception
 from task_logic import TaskLogic
 
 LOG_FILE = Path("logs/calibration_log.csv")

@@ -12,7 +12,7 @@ roughly right; what is measured is where the gripper really puts things, so the 
 offset is calibrated in too (re-check --dy afterwards: it should be close to 0).
 
 Before running:
-  * robot_server.py running, robot calibrated, the hand-made workspace saved (recalibrate.py)
+  * the perception engine running (both cameras), robot calibrated, the hand-made workspace saved (recalibrate.py)
   * the Femto Bolt plugged in (or use --cameras wrist)
   * the mat EMPTY: the piece starts in the gripper (you hand it over when asked)
   * e-stop in reach: the arm moves on its own through every grid point
@@ -79,7 +79,7 @@ class Measurer:
         self.mm_scale, self.args = mm_scale, args
 
     def camera_votes(self, name, p, expect):
-        from perception import scoring
+        from perception_engine import scoring
         views = p.observe(self.frames)
         tracks = [t for t in scoring.build_tracks(views, p.mm_per_px)
                   if t["color"] == self.colour and t["shape"] == self.shape]
@@ -173,8 +173,6 @@ def main():
     ap.add_argument("--speed", type=int, default=40)
     ap.add_argument("--settle", type=float, default=0.6, help="seconds at the observation pose before measuring")
     ap.add_argument("--no-verify", action="store_true", help="skip the final check placements with the new fit")
-    ap.add_argument("--bolt-res", default="3840x2160")
-    ap.add_argument("--bolt-index", type=int)
     args = ap.parse_args()
 
     colour, shape = args.piece[0].upper(), args.piece[1].upper()
@@ -195,12 +193,11 @@ def main():
     if shape == "SQUARE":
         print("  Note: a circle is better (it centres itself in the jaws); a square can sit off-centre.")
 
-    from execution.connection import connect
+    from execution.connection import connect_engine
     from execution import Executor, ensure_ready
-    from perception.local_detector import LocalPerception
+    from perception_engine.client import EngineCamera
 
-    robot = connect(args.host)
-    camera = None
+    robot = connect_engine(args.host)
     log = {"session": session, "started": datetime.now().isoformat(timespec="seconds"), "args": vars(args),
            "piece": f"{colour} {shape}", "points": []}
     try:
@@ -214,18 +211,15 @@ def main():
         log["old_corners_mm"] = old_xy.round(2).tolist()
         log["old_corner_z_m"] = [p.z for p in old]
 
+        # both cameras through the perception engine (it owns them); same pipeline as the trials
         cams = {}
-        if args.cameras in ("both", "wrist"):
-            cams["wrist"] = LocalPerception(robot, args.workspace, shape.lower(), [colour.lower()],
-                                            args.height_offset, tolerance=0.25)
-        if args.cameras in ("both", "bolt"):
-            from perception.bolt_camera import BoltCamera
-            from perception.bolt_perception import BoltPerception
-            w, h = (int(v) for v in args.bolt_res.lower().split("x"))
-            camera = BoltCamera(index=args.bolt_index, width=w, height=h).start()
-            ws_mm = cams["wrist"].ws_short_mm if "wrist" in cams else None
-            cams["bolt"] = BoltPerception(robot, args.workspace, camera, shape.lower(), [colour.lower()],
-                                          args.height_offset, tolerance=0.25, ws_short_mm=ws_mm)
+        names = {"both": ["wrist", "bolt"], "wrist": ["wrist"], "bolt": ["bolt"]}[args.cameras]
+        running = robot.engine("cameras")
+        for n in names:
+            if n not in running:
+                raise SystemExit(f"The engine is not running the {n} camera (it has: {', '.join(running)}).")
+            cams[n] = EngineCamera(robot, n, args.workspace, shape.lower(), [colour.lower()],
+                                   args.height_offset, tolerance=0.25, refresh=True)
         measurer = Measurer(cams, colour, shape, args.frames, mm_scale, args)
 
         print("\nThe arm will place and re-pick the piece at every grid point, returning to the observation "
@@ -449,8 +443,6 @@ def main():
         path = OUT_DIR / f"{session}.json"
         path.write_text(json.dumps(log, indent=2, default=str))
         print(f"\nFull record: {path}")
-        if camera is not None:
-            camera.stop()
         robot.close_connection()
 
 
