@@ -27,6 +27,52 @@ from pathlib import Path
 
 BROKER_ADDR = ("127.0.0.1", int(os.environ.get("NED2_BROKER_PORT", "8009")))
 KEY_FILE = Path.home() / ".ned2_broker_key"   # outside the project, so it never reaches git
+OWNER_FILE = Path.home() / ".ned2_owner.json" # 4 Dec 2026: who holds the robot (and the Bolt) right now
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def read_owner():
+    """{owner, pid, folder, started, holds_bolt} of the live process sharing the robot, or None.
+
+    A file left by a process that has died (crash, kill -9) is ignored."""
+    try:
+        import json
+        o = json.loads(OWNER_FILE.read_text())
+    except (OSError, ValueError):
+        return None
+    return o if _pid_alive(o.get("pid")) else None
+
+
+def owner_text(o):
+    """'perception_engine.py (TempCode, pid 4121, since 14:02:11)'."""
+    return (f"{o.get('owner')} ({o.get('folder')}, pid {o.get('pid')}, since {str(o.get('started', ''))[11:19]})")
+
+
+def write_owner(owner, holds_bolt=False):
+    import json
+    from datetime import datetime
+    try:
+        OWNER_FILE.write_text(json.dumps({"owner": owner, "pid": os.getpid(), "folder": Path.cwd().name,
+                                          "started": datetime.now().isoformat(timespec="seconds"),
+                                          "holds_bolt": bool(holds_bolt)}))
+    except OSError:
+        pass
+
+
+def clear_owner():
+    try:
+        import json
+        if json.loads(OWNER_FILE.read_text()).get("pid") == os.getpid():
+            OWNER_FILE.unlink()
+    except (OSError, ValueError):
+        pass
 VIEWERS = {"vision_gui.py"}                    # may connect alongside the controlling script
 
 
@@ -137,14 +183,21 @@ class RobotBroker:
         self._key = None
 
     def start(self):
+        # 4 Dec 2026: refuse with a clear message if another server already shares the robot
+        # (robot_server.py, perception_engine.py and vision_gui.py all use the same port)
+        other = read_owner()
+        if other and other.get("pid") != os.getpid():
+            raise OSError(f"the robot is already shared by {owner_text(other)}; stop it first (Ctrl+C in its window)")
         self._key = secrets.token_bytes(32)
         self._listener = Listener(BROKER_ADDR, authkey=self._key)
         KEY_FILE.write_bytes(self._key)
         os.chmod(KEY_FILE, 0o600)
+        write_owner(self.owner, getattr(self, "holds_bolt", False))
         threading.Thread(target=self._accept, daemon=True).start()
         self.log(f"Sharing the robot connection with scripts on {BROKER_ADDR[0]}:{BROKER_ADDR[1]}")
 
     def stop(self):
+        clear_owner()
         if self._listener is not None:
             listener, self._listener = self._listener, None
             try:

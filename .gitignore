@@ -6,3 +6,7 @@ __pycache__/
 .vscode/
 logs/*
 !logs/.gitkeep
+
+# local backups and parked files (4 Dec 2026)
+_backup_*/
+_to_delete/

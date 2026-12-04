@@ -160,13 +160,36 @@ def draw_grid(img):
     cv2.drawMarker(img, (w // 2, h // 2), WHITE, cv2.MARKER_CROSS, max(20, w // 40), 2)
 
 
+def engine_holding_bolt():
+    """4 Dec 2026: the process sharing the robot, if it also holds the Bolt (the perception engine).
+
+    Reads ~/.ned2_owner.json (written by execution/connection.py's RobotBroker). Opening the Bolt here
+    while the engine runs takes the camera over at 1080p and the engine loses its frames."""
+    import json
+    import os
+    try:
+        o = json.loads((Path.home() / ".ned2_owner.json").read_text())
+        os.kill(int(o["pid"]), 0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return o if o.get("holds_bolt") else None
+
+
 def main():
     ap = argparse.ArgumentParser(description="Live view for positioning the Femto Bolt.")
     ap.add_argument("--index", type=int, help="camera index (default: find the Bolt by its 4K mode)")
     ap.add_argument("--res", default="1920x1080", help="capture resolution, e.g. 1920x1080 or 3840x2160")
     ap.add_argument("--ratio", type=float, default=1.0, help="workspace ratio for the warp (default 1.0)")
     ap.add_argument("--detect-every", type=int, default=1, help="run marker detection every N frames")
+    ap.add_argument("--force", action="store_true", help="open the Bolt even if the perception engine holds it")
     args = ap.parse_args()
+
+    holder = engine_holding_bolt()
+    if holder and not args.force:
+        print(f"{holder.get('owner')} ({holder.get('folder')}, pid {holder.get('pid')}) is using the Femto Bolt.")
+        print("Opening it here would switch it to 1080p and the engine would lose its frames.")
+        print("Stop the engine first (Ctrl+C), position the Bolt, then restart the engine. --force to override.")
+        return
 
     width, height = (int(v) for v in args.res.lower().split("x"))
     index = args.index if args.index is not None else find_bolt()

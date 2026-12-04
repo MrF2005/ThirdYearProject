@@ -38,12 +38,13 @@ from execution.connection import connect
 from perception import Perception, LocalPerception
 from task_logic import TaskLogic
 from execution import Executor, record_pose, ensure_ready
+import trial_log
 
 RESULTS_FILE = Path("results.csv")
 UNLIMITED = 10 ** 6
-FIELDS = ["timestamp", "condition", "workspace", "trial", "shape_filter", "color_filter",
-          "found", "found_shape", "found_color", "est_x_mm", "est_y_mm", "est_z_mm",
-          "est_yaw_deg", "detect_s", "total_s", "success", "notes"]
+# 4 Dec 2026: the 17 old columns plus pipeline, version, session_id, cal_id, bolt_frame, roll_deg,
+# pitch_deg and miss_dir (trial_log.py, shared with TempCode so A/B rows line up)
+FIELDS = trial_log.RESULT_FIELDS
 
 
 COLOURS = ("red", "green", "blue")
@@ -128,6 +129,7 @@ def run(robot, args):
         print(perception.describe())
     elif args.perception in ("bolt", "dual"):
         camera = start_bolt(args)
+        args._bolt_cam = camera                    # its actual frame size goes in results.csv
         if args.perception == "bolt":
             from perception.bolt_perception import BoltPerception
             perception = BoltPerception(robot, args.workspace, camera, args.shape, args.color,
@@ -150,7 +152,16 @@ def run(robot, args):
 def trials(robot, args, perception):
     logic = TaskLogic(args.dx, args.dy)
     execution = Executor(robot, args.speed)
+    # 4 Dec 2026: calibration id (same hash as the perception engine's), read once for the run
+    try:
+        cal_id = trial_log.cal_id_for(robot, args.workspace)
+    except Exception as e:
+        print(f"Could not read the calibration id: {e}")
+        cal_id = ""
+    print(f"Session {trial_log.SESSION_ID}, {trial_log.PIPELINE} pipeline, {trial_log.version()}, calibration id {cal_id}")
+    bolt_cam = getattr(args, "_bolt_cam", None)
 
+    trial_log.prepare_results(RESULTS_FILE)
     new_file = not RESULTS_FILE.exists()
     with RESULTS_FILE.open("a", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=FIELDS)
@@ -177,6 +188,7 @@ def trials(robot, args, perception):
                    "shape_filter": shape, "color_filter": "+".join(colours),
                    "found": 0, "success": "", "notes": ""}
             t_start = time.time()
+            det = plan = None
             if hasattr(perception, "last_report"):
                 perception.last_report = None
             try:
@@ -201,6 +213,8 @@ def trials(robot, args, perception):
                     execution.pick_and_place(plan)     # execution
                     execution.go_to_observation()
                     row["success"] = ask_success()
+                    if row["success"] == 0:
+                        row["miss_dir"] = trial_log.ask_miss_dir()
             except KeyboardInterrupt:
                 print("\nInterrupted.")
                 break
@@ -212,7 +226,11 @@ def trials(robot, args, perception):
                 note = input("  Optional note (Enter to skip): ").strip()
                 if note:
                     row["notes"] = (row["notes"] + " " + note).strip()
-                writer.writerow(row)
+                if cal_id:
+                    row["notes"] = (row["notes"] + f" | cal {cal_id}").strip(" |")
+                frame = f"{bolt_cam.width}x{bolt_cam.height}" if bolt_cam is not None else ""
+                row.update(trial_log.extras(cal_id, frame, plan=plan, det=det if det is not None and det.found else None))
+                writer.writerow({k: v for k, v in row.items() if k in FIELDS})
                 f.flush()
                 log_dual(perception, row, args)
     rows = [r for r in csv.DictReader(RESULTS_FILE.open())
@@ -237,12 +255,14 @@ def main():
                     help="scene mode: type the target ('red square', 'blue circle', ...) before each trial")
     ap.add_argument("--trials", type=int, help="number of trials (default 10; unlimited with -i, q to stop)")
     ap.add_argument("--condition", help="label in results.csv (default 'baseline', or 'scene' with -i)")
-    ap.add_argument("--shape", default="any", choices=["any", "square", "circle"])
-    ap.add_argument("--color", nargs="+", default=["any"], choices=["any", "red", "green", "blue"])
+    # 4 Dec 2026: the piece is required for fixed-target runs (was --shape any --color any), so a
+    # forgotten argument fails instead of silently accepting any piece. Pass 'any' to mean any.
+    ap.add_argument("--shape", default=None, choices=["any", "square", "circle"])
+    ap.add_argument("--color", nargs="+", default=None, choices=["any", "red", "green", "blue"])
     ap.add_argument("--height-offset", type=float, default=-0.0055)
-    ap.add_argument("--speed", type=int, default=100)
+    ap.add_argument("--speed", type=int, default=50, help="percent of the arm's top speed (default 50, as in every comparison run)")
     ap.add_argument("--dx", type=float, default=0.0)
-    ap.add_argument("--dy", type=float, default=-4)
+    ap.add_argument("--dy", type=float, default=0.0, help="pick offset y, mm (0 since the 1 Dec hand recalibration)")
     ap.add_argument("--perception", choices=["robot", "local", "bolt", "dual"], default="robot",
                     help="robot: Niryo onboard detection; local: detection on this Mac with the size filter; "
                          "bolt: local detection on the Femto Bolt; dual: both cameras, pick with the higher "
@@ -257,8 +277,14 @@ def main():
         args.trials = UNLIMITED if args.interactive else 10
     if args.condition is None:
         args.condition = "scene" if args.interactive else "baseline"
-    if args.interactive and (args.shape != "any" or args.color != ["any"]):
-        print("Note: --shape/--color are ignored with -i; you type the target before each trial.")
+    if args.interactive:
+        if args.shape is not None or args.color is not None:
+            print("Note: --shape/--color are ignored with -i; you type the target before each trial.")
+    elif not args.record and (args.shape is None or args.color is None):
+        ap.error("give the piece with --shape (square, circle or any) and --color (red, green, blue or any), "
+                 "or use -i to type the target each trial")
+    args.shape = args.shape or "any"
+    args.color = args.color or ["any"]
     robot = connect(args.host)
     try:
         record_pose(robot, args.record) if args.record else run(robot, args)

@@ -64,7 +64,7 @@ def main():
     robot = connect(args.host)
 
     now = datetime.now()
-    prev = last_ratio()
+    prev = last_ratio(args.workspace)
     log = {
         "session_id": now.strftime("%Y%m%d-%H%M%S"),
         "timestamp": now.isoformat(timespec="seconds"),

@@ -74,11 +74,15 @@ def ask_yes_no(prompt):
             return a == "y"
 
 
-def last_ratio():
-    """Most recent logged workspace ratio, or None."""
+def last_ratio(workspace=None):
+    """Most recent logged workspace ratio for this workspace, or None.
+
+    4 Dec 2026: filtered by workspace, so another workspace's line (e.g. auto_calibrate.py's
+    Test_2_auto) is no longer reported as the previous ratio."""
     if not LOG_FILE.exists():
         return None
-    ratios = [r["ratio"] for r in csv.DictReader(LOG_FILE.open()) if r.get("ratio")]
+    ratios = [r["ratio"] for r in csv.DictReader(LOG_FILE.open())
+              if r.get("ratio") and (workspace is None or r.get("workspace") == workspace)]
     return float(ratios[-1]) if ratios else None
 
 
@@ -106,13 +110,13 @@ def main():
     ap.add_argument("--color", nargs="+", default=["red"], choices=["any", "red", "green", "blue"])
     ap.add_argument("--height-offset", type=float, default=-0.0055, help="metres (standing correction)")
     ap.add_argument("--dx", type=float, default=0.0, help="pick offset along robot x, mm")
-    ap.add_argument("--dy", type=float, default=-4, help="pick offset along robot y, mm (standing correction)")
+    ap.add_argument("--dy", type=float, default=0.0, help="pick offset along robot y, mm (standing correction; 0 since 1 Dec)")
     ap.add_argument("--speed", type=int, default=50, help="max arm velocity percent")
     ap.add_argument("--notes", default="", help="free-text note stored in the log")
     args = ap.parse_args()
 
     now = datetime.now()
-    prev = last_ratio()
+    prev = last_ratio(args.workspace)
     log = {
         "session_id": now.strftime("%Y%m%d-%H%M%S"),
         "timestamp": now.isoformat(timespec="seconds"),

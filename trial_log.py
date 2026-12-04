@@ -1,0 +1,120 @@
+"""Shared results.csv columns and prompts for runTrials.py and test_local_all.py (4 Dec 2026).
+
+Both pipelines (ThirdYearProject = original, TempCode = perception engine) write the same columns, so
+ABBA blocks from the two can be read as one table:
+
+    pipeline    original | engine
+    version     git commit (+dirty) and a fingerprint of the code files, e.g. 'git 66f6971+dirty, code 1a2b3c4d'
+                (the fingerprint also catches a stale copy: same fingerprint = same code)
+    session_id  when this script was started (YYYYmmdd-HHMMSS), one per run
+    cal_id      workspace calibration id, the same hash in both pipelines (corners of the workspace)
+    bolt_frame  size of the Bolt frames actually used, e.g. 3840x2160 ('' if the Bolt was not used)
+    roll_deg, pitch_deg   gripper roll and pitch of the pick (est_yaw_deg ends up in roll)
+    miss_dir    after a failed pick: m1..m4 (gripped off towards that marker), slipped, unsure
+
+An existing results.csv with the old 17 columns is upgraded once (old rows get blanks in the new
+columns); a copy of the old file is kept in logs/ first.
+"""
+import csv
+import hashlib
+import json
+import math
+import shutil
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+PIPELINE = "original"
+ROOT = Path(__file__).resolve().parent
+BASE_FIELDS = ["timestamp", "condition", "workspace", "trial", "shape_filter", "color_filter",
+               "found", "found_shape", "found_color", "est_x_mm", "est_y_mm", "est_z_mm",
+               "est_yaw_deg", "detect_s", "total_s", "success", "notes"]
+EXTRA_FIELDS = ["pipeline", "version", "session_id", "cal_id", "bolt_frame", "roll_deg", "pitch_deg", "miss_dir"]
+RESULT_FIELDS = BASE_FIELDS + EXTRA_FIELDS
+SESSION_ID = datetime.now().strftime("%Y%m%d-%H%M%S")
+MISS_DIRS = {"1": "m1", "2": "m2", "3": "m3", "4": "m4", "s": "slipped", "u": "unsure"}
+_version = None
+
+
+def code_fingerprint():
+    """md5 of every .py file in the project (not backups), first 8 hex digits."""
+    h = hashlib.md5()
+    for p in sorted(ROOT.rglob("*.py")):
+        rel = p.relative_to(ROOT).as_posix()
+        if rel.startswith(("_backup", ".git/", "logs/", "data/", "snapshots/")):
+            continue
+        h.update(rel.encode())
+        h.update(p.read_bytes())
+    return h.hexdigest()[:8]
+
+
+def version():
+    global _version
+    if _version is None:
+        bits = []
+        try:
+            commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True,
+                                    text=True, timeout=5).stdout.strip()
+            if commit:
+                dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT,
+                                       capture_output=True, text=True, timeout=5).stdout.strip()
+                bits.append(f"git {commit}{'+dirty' if dirty else ''}")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        bits.append(f"code {code_fingerprint()}")
+        _version = ", ".join(bits)
+    return _version
+
+
+def prepare_results(path):
+    """Make sure results.csv has RESULT_FIELDS as its header, upgrading the old header once."""
+    path = Path(path)
+    if not path.exists():
+        return
+    with path.open(newline="") as f:
+        rows = list(csv.reader(f))
+    header = rows[0] if rows else []
+    if header == RESULT_FIELDS:
+        return
+    if not set(header) <= set(RESULT_FIELDS):
+        raise SystemExit(f"{path} has columns this script does not know: {sorted(set(header) - set(RESULT_FIELDS))}\n"
+                         "Not appending. Move it aside or fix the header.")
+    backup = Path("logs") / f"{path.stem}_before_{SESSION_ID}{path.suffix}"
+    backup.parent.mkdir(exist_ok=True)
+    shutil.copy2(path, backup)
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=RESULT_FIELDS)
+        w.writeheader()
+        for r in rows[1:]:
+            w.writerow(dict(zip(header, r)))
+    print(f"results.csv upgraded to {len(RESULT_FIELDS)} columns (old copy: {backup})")
+
+
+def cal_id_for(robot, workspace):
+    """Calibration id from the robot's workspace corners: the same hash as the perception engine's."""
+    corners = [robot.get_target_pose_from_rel(workspace, 0.0, u, v, 0.0)
+               for u, v in ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))]
+    corners_mm = [[round(p.x * 1000, 1), round(p.y * 1000, 1)] for p in corners]
+    return hashlib.sha1(json.dumps([workspace] + corners_mm).encode()).hexdigest()[:6]
+
+
+def pose_angles(plan=None, det=None):
+    """(roll_deg, pitch_deg) of the pick, or ('', '')."""
+    src = plan if plan is not None else det
+    try:
+        return round(math.degrees(src.roll), 1), round(math.degrees(src.pitch), 1)
+    except (AttributeError, TypeError):
+        return "", ""
+
+
+def extras(cal_id="", bolt_frame="", plan=None, det=None):
+    roll, pitch = pose_angles(plan, det)
+    return {"pipeline": PIPELINE, "version": version(), "session_id": SESSION_ID, "cal_id": cal_id or "",
+            "bolt_frame": bolt_frame or "", "roll_deg": roll, "pitch_deg": pitch}
+
+
+def ask_miss_dir():
+    """After a failed pick: which way the gripper was off. '' if skipped."""
+    a = input("  Which way was the grip off? 1-4 = towards that marker, s = slipped (centred), "
+              "u = unsure, Enter = skip: ").strip().lower()
+    return MISS_DIRS.get(a[:1], "") if a else ""

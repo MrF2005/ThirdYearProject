@@ -85,8 +85,8 @@ def main():
         broker.start()
     except OSError as e:
         status(f"failed: port {BROKER_ADDR[1]} in use")
-        sys.exit(f"Port {BROKER_ADDR[1]} is in use ({e}). Is robot_server.py or vision_gui.py already "
-                 "running and sharing the robot?")
+        sys.exit(f"Cannot share the robot: {e}\nOnly one of robot_server.py (ThirdYearProject), "
+                 "perception_engine.py (TempCode) or a standalone vision_gui.py can hold the robot at a time.")
     status("connecting")
     try:
         holder.get()

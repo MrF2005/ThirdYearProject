@@ -51,12 +51,13 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
+import trial_log
+
 RESULTS_FILE = Path("results.csv")
 SESSIONS_DIR = Path("logs/test_local_all")
-# Same columns, same order as runTrials.py, so the rows sit in the same results.csv.
-FIELDS = ["timestamp", "condition", "workspace", "trial", "shape_filter", "color_filter",
-          "found", "found_shape", "found_color", "est_x_mm", "est_y_mm", "est_z_mm",
-          "est_yaw_deg", "detect_s", "total_s", "success", "notes"]
+# Same columns, same order as runTrials.py, so the rows sit in the same results.csv (4 Dec 2026: plus
+# pipeline, version, session_id, cal_id, bolt_frame, roll_deg, pitch_deg, miss_dir from trial_log.py).
+FIELDS = trial_log.RESULT_FIELDS
 
 COLOURS = ("red", "green", "blue")
 SHAPES = ("square", "circle")
@@ -119,6 +120,7 @@ def check_header():
     """Refuse to append if results.csv has different columns (would corrupt the file)."""
     if not RESULTS_FILE.exists():
         return
+    trial_log.prepare_results(RESULTS_FILE)      # 4 Dec 2026: adds the new columns once
     with RESULTS_FILE.open(newline="") as f:
         header = next(csv.reader(f), [])
     if header != FIELDS:
@@ -209,6 +211,7 @@ def run_trial(robot, lp, logic, execution, cell, trial, args, session_id, writer
     extra = []
     t_start = time.time()
     stop = False
+    det = plan = None
     if hasattr(lp, "last_report"):
         lp.last_report = None
     try:
@@ -240,6 +243,7 @@ def run_trial(robot, lp, logic, execution, cell, trial, args, session_id, writer
                 code = ask_fail_code()
                 if code:
                     extra.append(f"fail: {code}")
+                row["miss_dir"] = trial_log.ask_miss_dir()
         extra.append(seen)
     except KeyboardInterrupt:
         print("\n  Interrupted: this trial is logged as excluded.")
@@ -261,7 +265,12 @@ def run_trial(robot, lp, logic, execution, cell, trial, args, session_id, writer
             note, stop = "", True           # Ctrl+C here still logs the trial, then stops
         tail = " | ".join(extra + [f"test_local_all {session_id}"] + ([note] if note else []))
         row["notes"] = (row["notes"] + " | " + tail).strip(" |")
-        writer.writerow(row)
+        cal_id, cam = getattr(args, "_cal_id", ""), getattr(args, "_bolt_cam", None)
+        if cal_id:
+            row["notes"] += f" | cal {cal_id}"
+        frame = f"{cam.width}x{cam.height}" if cam is not None else ""
+        row.update(trial_log.extras(cal_id, frame, plan=plan, det=det if det is not None and det.found else None))
+        writer.writerow({k: v for k, v in row.items() if k in FIELDS})
         f.flush()
         if args.perception == "dual":
             from perception.dual_perception import log_trial
@@ -387,7 +396,7 @@ def main():
     ap.add_argument("--summary", action="store_true", help="print the summary from results.csv and exit")
     ap.add_argument("--speed", type=int, default=50)
     ap.add_argument("--dx", type=float, default=0.0)
-    ap.add_argument("--dy", type=float, default=-4)
+    ap.add_argument("--dy", type=float, default=0.0)
     ap.add_argument("--height-offset", type=float, default=-0.0055)
     ap.add_argument("--size-tol", type=float, default=0.20)
     ap.add_argument("--settle", type=float, default=0.0, help="seconds to wait at the observation pose")
@@ -423,6 +432,7 @@ def main():
         return
 
     session_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+    trial_log.SESSION_ID = session_id          # the same id in results.csv and logs/test_local_all/
     print(f"Local perception test, session {session_id}: {len(plan)} pick(s) planned "
           f"({len(cells)} cells x {args.trials}{', resumed' if args.resume else ''}), scene '{args.scene}', "
           f"order {args.order}{f' (seed {args.seed})' if args.order == 'random' else ''}.")
@@ -466,7 +476,15 @@ def main():
                 "workspace_ratio": lp.ratio, "ws_short_mm": round(lp.ws_short_mm, 2),
                 "mm_per_px": round(lp.mm_per_px, 4), "piece_sizes": lp.sizes,
                 "planned": [[condition_for(args.condition, c), t] for c, t in plan]}
+        try:
+            info["calibration_id"] = trial_log.cal_id_for(robot, args.workspace)
+        except Exception as e:
+            print(f"Could not read the calibration id: {e}")
+            info["calibration_id"] = ""
+        info["version"] = trial_log.version()
         (SESSIONS_DIR / f"{session_id}.json").write_text(json.dumps(info, indent=2))
+        args._cal_id, args._bolt_cam = info["calibration_id"], camera   # for each row (after the json dump)
+        print(f"{trial_log.PIPELINE} pipeline, {info['version']}, calibration id {info['calibration_id']}")
 
         new_file = not RESULTS_FILE.exists()
         with RESULTS_FILE.open("a", newline="") as f:
