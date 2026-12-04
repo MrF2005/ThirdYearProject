@@ -41,13 +41,17 @@ def fit_correction(points):
         return None, ""
     P = np.array([[p_["x"], p_["y"]] for p_ in points])
     D = np.array([[p_["dx"], p_["dy"]] for p_ in points])
-    plane = len(points) >= 3 and np.linalg.matrix_rank(np.column_stack([np.ones(len(P)), P])) == 3
+    # 4 Dec 2026: 3 points fit a plane exactly and it extrapolated wildly (-14.7 at m4, -0.5 at m2), so a
+    # plane needs 5+ points; below that a line in y. Results are clamped to the measured range +/- 2 mm.
+    plane = len(points) >= 5 and np.linalg.matrix_rank(np.column_stack([np.ones(len(P)), P])) == 3
     A = np.column_stack([np.ones(len(P)), P[:, 0], P[:, 1]]) if plane else np.column_stack([np.ones(len(P)), P[:, 1]])
     coef, *_ = np.linalg.lstsq(A, D, rcond=None)
 
+    lo, hi = D.min(axis=0) - 2.0, D.max(axis=0) + 2.0
+
     def fn(x, y):
         row = np.array([1.0, x, y]) if plane else np.array([1.0, y])
-        dx, dy = row @ coef
+        dx, dy = np.clip(row @ coef, lo, hi)
         return float(dx), float(dy)
     kind = "plane in x, y" if plane else "line in y"
     return fn, f"measured correction ({kind}, {len(points)} points)"
