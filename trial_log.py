@@ -114,11 +114,32 @@ def extras(cal_id="", bolt_frame="", plan=None, det=None):
             "bolt_frame": bolt_frame or "", "roll_deg": roll, "pitch_deg": pitch}
 
 
+def parse_miss_dir(text):
+    """'3', 'm1/m2', 'towards m1 m2', 'slightly towards m3 m4' -> 'm3', 'm1+m2', 'm1+m2 (slight)';
+    's'/'slipped' -> 'slipped'; 'u' -> 'unsure'; anything else is kept as typed.
+
+    4 Dec 2026: the first version took only the first character, so typed answers were lost."""
+    import re
+    t = (text or "").strip().lower()
+    if not t:
+        return ""
+    if t in MISS_DIRS:
+        return MISS_DIRS[t]
+    marks = sorted(set(re.findall(r"[1-4]", t)))
+    if marks:
+        return "+".join(f"m{m}" for m in marks) + (" (slight)" if "slight" in t else "")
+    if t.startswith("slip"):
+        return "slipped"
+    if t.startswith("unsure") or t.startswith("don"):
+        return "unsure"
+    return t[:40]
+
+
 def ask_miss_dir():
     """After a failed pick: which way the gripper was off. '' if skipped."""
-    a = input("  Which way was the grip off? 1-4 = towards that marker, s = slipped (centred), "
-              "u = unsure, Enter = skip: ").strip().lower()
-    return MISS_DIRS.get(a[:1], "") if a else ""
+    a = input("  Which way was the grip off? e.g. 3, or m1 m2 (the marker(s) it was off towards), "
+              "s = slipped (centred), u = unsure, Enter = skip: ")
+    return parse_miss_dir(a)
 
 
 # ------------------------------------------------------------------ perception engine only

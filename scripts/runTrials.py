@@ -124,6 +124,7 @@ def make_logic(args):
     if args.bolt_dx is not None or args.bolt_dy is not None:
         bx, by = logic.offset_for("bolt")
         logic.offsets["bolt"] = (bx if args.bolt_dx is None else args.bolt_dx, by if args.bolt_dy is None else args.bolt_dy)
+        logic.correction = None                 # an explicit offset wins over the measured correction
     return logic
 
 
