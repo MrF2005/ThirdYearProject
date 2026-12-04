@@ -70,6 +70,9 @@ def save_bolt_hsv(colour, hsv_min, hsv_max, invert, path=BOLT_HSV_FILE, note="")
     return data
 
 
+BOLT_MAX_KEYSTONE = 0.15     # the Bolt is mounted about 4 % off square; 4 Dec: the base ring gave 53 %
+
+
 def bolt_morph(crop_short_px):
     """The wrist camera's 5 px kernel (at 200 px) scaled to the same size in mm, odd."""
     return max(3, int(round(5 * crop_short_px / CROP_SHORT_PX)) | 1)
@@ -83,6 +86,9 @@ class CameraProfile:
     markers: str              # "niryo" (wrist) or "any_scale" (bolt)
     hsv_file: Path = None     # None = vision.HSV_TUNED
     sizes_file: Path = SIZES_FILE
+    # 4 Dec 2026: a fixed camera's marker quadrilateral more keystoned than this is refused (a marker
+    # hidden by the arm and something else taken for it, e.g. the robot base's ring). None = no check.
+    max_keystone: float = None
 
     def hsv(self):
         """Full colour table {colour: (lo, hi, invert)}; re-read each time so NedVision saves apply."""
@@ -119,7 +125,7 @@ def wrist_profile():
 
 def bolt_profile(crop_short_px=CROP_SHORT_PX_BOLT):
     return CameraProfile("bolt", int(crop_short_px), bolt_morph(crop_short_px), "any_scale",
-                         BOLT_HSV_FILE, BOLT_SIZES_FILE)
+                         BOLT_HSV_FILE, BOLT_SIZES_FILE, max_keystone=BOLT_MAX_KEYSTONE)
 
 
 def profile(name, bolt_crop_px=CROP_SHORT_PX_BOLT):

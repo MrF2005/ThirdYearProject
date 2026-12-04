@@ -23,6 +23,9 @@ Where recovery runs (4 Dec 2026), set with parse_recovery(text, on):
   auto   crop as usual; if the markers are not found, recover the whole frame and look again
 The view records where it ran (view["recovered_on"]: none, crop or frame).
 """
+import math
+import time
+
 import cv2
 
 from perception_engine import vision
@@ -102,29 +105,45 @@ def detect(crop, prof, mm_per_px, colours, shape="ANY", tolerance=0.20, repair=T
 
 
 def make_view(img, prof, ratio, ws_short_mm, colours, shape="ANY", tolerance=0.20, recovery=None,
-              repair=True):
+              repair=True, fixed=None):
     """One frame through the whole pipeline.
 
-    Returns {"crop", "ordered", "px_per_mm", "dets", "error", "mm_per_px"}; crop is None on failure.
-    px_per_mm is source-image pixels per mm on the mat (logged; the score's tie-break).
+    Returns {"crop", "ordered", "px_per_mm", "dets", "error", "mm_per_px", "keystone", "markers_src"};
+    crop is None on failure. px_per_mm is source-image pixels per mm on the mat (logged; the score's
+    tie-break). fixed: 4 marker centres [[x, y], ...] in full-resolution pixels to use instead of
+    finding the markers in this frame (MarkerCache, 4 Dec 2026).
     """
     mm = prof.mm_per_px(ws_short_mm)
-    view = {"crop": None, "ordered": None, "px_per_mm": None, "dets": [], "error": "", "mm_per_px": mm}
+    view = {"crop": None, "ordered": None, "px_per_mm": None, "dets": [], "error": "", "mm_per_px": mm,
+            "keystone": None, "markers_src": None}
     if img is None:
         view["error"] = f"no {prof.name} frame"
         return view
     on = (recovery or {}).get("rec_on", "crop")
     work = vision.recover(img, recovery) if recovery and on == "frame" else img
-    ordered, _ = find_markers(work, prof, ratio)
     whole = bool(recovery) and on == "frame"
-    if ordered is None and recovery and on == "auto":
-        # markers lost: try again on the recovered whole frame (what the original pipeline did)
-        work = vision.recover(img, recovery)
+    if fixed is not None:
+        ordered = [vision.FullResMarker(x, y, 20, "saved") for x, y in fixed]
+        view["markers_src"] = "saved"
+    else:
         ordered, _ = find_markers(work, prof, ratio)
-        whole = ordered is not None
+        if ordered is None and recovery and on == "auto":
+            # markers lost: try again on the recovered whole frame (what the original pipeline did)
+            work = vision.recover(img, recovery)
+            ordered, _ = find_markers(work, prof, ratio)
+            whole = ordered is not None
+        view["markers_src"] = "found" if ordered is not None else None
     view["recovered_on"] = "frame" if whole else ("crop" if recovery else "none")
     if ordered is None:
         view["error"] = "workspace not found" + (" (all 4 markers, id-ordered)" if prof.markers == "any_scale" else "")
+        return view
+    ks = vision.keystone(ordered)
+    view["keystone"] = None if ks is None else round(float(ks), 3)
+    if fixed is None and prof.max_keystone is not None and ks is not None and ks > prof.max_keystone:
+        # 4 Dec 2026: with a marker hidden by the arm the finder took the robot base's ring for it
+        view["error"] = (f"markers implausible (keystone {ks:.0%}, limit {prof.max_keystone:.0%}): "
+                         f"a marker hidden or something else taken for one")
+        view["markers_src"] = "rejected"
         return view
     crop, _ = vision.warp_workspace_px(work, ordered, ratio, prof.crop_short_px)
     if not whole:
@@ -132,6 +151,95 @@ def make_view(img, prof, ratio, ws_short_mm, colours, shape="ANY", tolerance=0.2
     view.update(crop=crop, ordered=ordered, px_per_mm=vision.marker_quad_px_per_mm(ordered, ws_short_mm, ratio),
                 dets=detect(crop, prof, mm, colours, shape, tolerance, repair))
     return view
+
+
+class MarkerCache:
+    """The last good marker centres of a camera that does not move (the Bolt on its tripod), 4 Dec 2026.
+
+    When the arm hides a marker, the frame's own markers fail; the saved ones are used instead, but
+    only if the camera has not moved: the markers that are still visible must sit where they were
+    (image patches around the saved centres match the reference patches, within max_shift px).
+    """
+
+    def __init__(self, half=40, search=12, min_score=0.8, max_shift=3.0, min_matched=2, refresh_s=2.0, path=None):
+        self.half, self.search, self.min_score = half, search, min_score
+        self.max_shift, self.min_matched, self.refresh_s = max_shift, min_matched, refresh_s
+        self.pts, self.shape, self.patches, self.t = None, None, None, 0.0
+        self.path = path              # saved here, so an engine restart has them (still checked before use)
+        if path is not None:
+            self.load()
+
+    def load(self):
+        try:
+            import numpy as np
+            d = np.load(self.path, allow_pickle=False)
+            pts, shape = d["pts"].tolist(), tuple(int(v) for v in d["shape"])
+            patches = [d[f"p{i}"] if d[f"p{i}"].size else None for i in range(4)]
+        except (OSError, KeyError, ValueError):
+            return False
+        self.pts, self.shape, self.patches, self.t = pts, shape, patches, 0.0
+        return True
+
+    def save(self):
+        if self.path is None:
+            return
+        try:
+            import numpy as np
+            from pathlib import Path
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+            arrays = {f"p{i}": (p if p is not None else np.zeros((0, 0), np.uint8)) for i, p in enumerate(self.patches)}
+            tmp = str(self.path) + ".tmp.npz"
+            np.savez(tmp, pts=np.array(self.pts, float), shape=np.array(self.shape), **arrays)
+            import os
+            os.replace(tmp, self.path)
+        except OSError:
+            pass
+
+    def _patch(self, gray, x, y, pad=0):
+        h = self.half + pad
+        xi, yi = int(round(x)), int(round(y))
+        if xi - h < 0 or yi - h < 0 or xi + h + 1 > gray.shape[1] or yi + h + 1 > gray.shape[0]:
+            return None
+        return gray[yi - h:yi + h + 1, xi - h:xi + h + 1]
+
+    def update(self, img, ordered, now=None):
+        now = time.time() if now is None else now
+        pts = [list(m.center_f() if hasattr(m, "center_f") else m.get_center()) for m in ordered]
+        same = (self.pts is not None and self.shape == img.shape[:2]
+                and max(math.dist(a, b) for a, b in zip(pts, self.pts)) < 1.0)
+        if same and now - self.t < self.refresh_s:
+            return
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        self.pts, self.shape, self.t = pts, img.shape[:2], now
+        self.patches = [self._patch(gray, x, y) for x, y in pts]
+        if not same:
+            self.save()
+
+    def ready(self, img):
+        return self.pts is not None and img is not None and self.shape == img.shape[:2]
+
+    def check(self, img):
+        """(ok, {"matched", "scores", "shifts_px"}): has the camera stayed put?"""
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        scores, shifts, matched, moved = [], [], 0, False
+        for (x, y), ref in zip(self.pts, self.patches):
+            win = self._patch(gray, x, y, self.search)
+            if ref is None or win is None:
+                scores.append(None)
+                shifts.append(None)
+                continue
+            res = cv2.matchTemplate(win, ref, cv2.TM_CCOEFF_NORMED)
+            _, best, _, loc = cv2.minMaxLoc(res)
+            shift = math.hypot(loc[0] - self.search, loc[1] - self.search)
+            scores.append(round(float(best), 3))
+            shifts.append(round(shift, 1))
+            if best >= self.min_score:
+                if shift <= self.max_shift:
+                    matched += 1
+                else:
+                    moved = True
+        ok = matched >= self.min_matched and not moved
+        return ok, {"matched": matched, "scores": scores, "shifts_px": shifts}
 
 
 def square_angle(shape, angle_deg):

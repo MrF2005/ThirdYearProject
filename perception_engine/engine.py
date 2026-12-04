@@ -33,6 +33,7 @@ import json
 import math
 import threading
 import time
+from pathlib import Path
 from datetime import datetime
 
 from messages import Detection
@@ -42,6 +43,7 @@ from perception_engine.profiles import (COLOURS, CROP_SHORT_PX_BOLT, SIZE_TOLERA
                                         wrist_profile)
 
 VERSION = "engine-1"
+MARKER_DIR = Path("logs/engine")          # saved Bolt markers (logs/ is not in git)
 READ_ONLY_PREFIXES = ("get_", "need_", "calculate_", "forward_kinematics", "inverse_kinematics", "is_")
 NOT_MOTION = {"set_arm_max_velocity", "clear_collision_detected", "update_tool", "close_connection"}
 WORKSPACE_CHANGES = ("save_workspace", "delete_workspace")
@@ -143,6 +145,7 @@ class PerceptionEngine:
         self.last_detect = None
         self.trace, self._trace_n = None, 0          # step-by-step account of the last detection
         self.xy_model = "robot"                       # set per detection (robot or camera, 4 Dec 2026)
+        self._mcache = {}                             # fixed camera's last good markers (4 Dec 2026)
         self.board = scoring.ScoreBoard(window=6)
         self.world, self.world_t = [], 0.0
         self._stop = threading.Event()
@@ -230,12 +233,41 @@ class PerceptionEngine:
             return src.grab(n, after_t, wrist_frames)
         return src.grab(n, after_t)
 
-    def _views(self, camera, frames, geom, colours, shape, tolerance, recovery, repair):
+    def make_view(self, camera, img, geom, colours, shape="ANY", tolerance=SIZE_TOLERANCE, recovery=None,
+                  repair=True):
+        """pipeline.make_view with the fixed camera's saved markers (4 Dec 2026).
+
+        For a camera with a keystone limit (the Bolt): good markers are saved; when a frame's markers fail
+        (hidden by the arm, or refused as implausible) the saved ones are used if the camera has not moved."""
         prof = self.profiles[camera]
+        v = pipeline.make_view(img, prof, geom["ratio"], geom["ws_short_mm"], colours, shape, tolerance, recovery,
+                               repair)
+        if prof.max_keystone is None or img is None:
+            return v
+        cache = self._mcache.get(camera)
+        if cache is None:
+            cache = self._mcache[camera] = pipeline.MarkerCache(path=MARKER_DIR / f"{camera}_markers.npz")
+        if v["crop"] is not None:
+            cache.update(img, v["ordered"])
+            return v
+        if not cache.ready(img):
+            v["error"] += "; no saved markers yet (they are saved the first time all 4 are seen)"
+            return v
+        ok, info = cache.check(img)
+        if not ok:
+            v["error"] += (f"; saved markers not used: only {info['matched']} of 4 still in place "
+                           f"(camera moved, or too many hidden)")
+            v["cache_check"] = info
+            return v
+        v2 = pipeline.make_view(img, prof, geom["ratio"], geom["ws_short_mm"], colours, shape, tolerance, recovery,
+                                repair, fixed=cache.pts)
+        v2["markers_error"], v2["cache_check"] = v["error"], info
+        return v2
+
+    def _views(self, camera, frames, geom, colours, shape, tolerance, recovery, repair):
         out = []
         for img, t in frames:
-            v = pipeline.make_view(img, prof, geom["ratio"], geom["ws_short_mm"], colours, shape, tolerance,
-                                   recovery, repair)
+            v = self.make_view(camera, img, geom, colours, shape, tolerance, recovery, repair)
             v["frame_t"] = t
             v["frame_wh"] = [int(img.shape[1]), int(img.shape[0])] if img is not None else None
             v["ordered"] = [m.center_f() if hasattr(m, "center_f") else m.get_center() for m in v["ordered"]] \
@@ -398,6 +430,8 @@ class PerceptionEngine:
                 views[cam] = r[0]
                 report["cameras"][cam] = {"camera": cam, "look_s": r[1], "frames": len(r[0]),
                                           "frame_wh": r[0][0].get("frame_wh"), "asked_wh": self.asked_size(cam),
+                                          "markers": sorted({str(v.get("markers_src")) for v in r[0]}),
+                                          "keystone": r[0][0].get("keystone"),
                                           "recovered_on": sorted({v.get("recovered_on", "none") for v in r[0]}),
                                           "candidates": pipeline.candidate_log(r[0][0]["dets"])
                                           if r[0][0]["crop"] is not None else r[0][0]["error"],
@@ -572,7 +606,7 @@ class PerceptionEngine:
                         self.board.clear(cam)
                         continue
                     prof = self.profiles[cam]
-                    v = pipeline.make_view(img, prof, g["ratio"], g["ws_short_mm"], list(COLOURS))
+                    v = self.make_view(cam, img, g, list(COLOURS))
                     self.board.update(cam, v["crop"], v["dets"], v["mm_per_px"], v["px_per_mm"],
                                       prof.hsv_table(COLOURS), prof.expected_fn(), SIZE_TOLERANCE)
                 rows = self.board.table()

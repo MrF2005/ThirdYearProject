@@ -17,6 +17,7 @@ Checks the 1 Dec changes against the saved snapshots in data/gui/ and snapshots/
      the shared calibration id, the previous ratio per workspace, the robot owner file
 """
 import glob
+import math
 import json
 import os
 import sys
@@ -459,9 +460,84 @@ def test_camera_map():
             CM.MAP_FILE = old
 
 
+def test_saved_markers():
+    print("9. Bolt markers: implausible sets refused, saved markers when the arm hides one")
+    import tempfile
+    from perception_engine import engine as E
+    old_dir, tmp_dir = E.MARKER_DIR, tempfile.TemporaryDirectory()
+    E.MARKER_DIR = Path(tmp_dir.name)             # never touch the real logs/engine/bolt_markers.npz
+    try:
+        _test_saved_markers()
+    finally:
+        E.MARKER_DIR = old_dir
+        tmp_dir.cleanup()
+
+
+def _test_saved_markers():
+    from perception_engine import fake
+    from perception_engine.engine import PerceptionEngine, RobotLink
+    from perception_engine.sources import WristSource
+    img = cv2.imread("snapshots/bolt_live/bolt_20261201_150231_raw.jpg")
+    link = RobotLink("fake", factory=lambda h: fake.FakeRobot(h, motion_s=0.0), log=lambda m_: None)
+    eng = PerceptionEngine(link, WristSource("fake", link, use_ros=False, log=lambda m_: None), None, watch_hz=0,
+                           log=lambda m_: None)
+    g, C = {"ratio": 1.0146, "ws_short_mm": 167.9}, ["RED", "GREEN", "BLUE"]
+    clean = eng.make_view("bolt", img, g, C)
+    pts = [m.center_f() for m in clean["ordered"]]
+    ref = {(d["color"], d["shape"]): (d["x_rel"], d["y_rel"]) for d in clean["dets"] if d["ok"]}
+
+    def hide(im, k, r=45):
+        im = im.copy()
+        x, y = map(int, pts[k])
+        cv2.rectangle(im, (x - r, y - r), (x + r, y + r), (40, 40, 40), -1)
+        return im
+    # the 4 Dec failure: marker 3 hidden and the robot base's ring taken for it (keystone 53 %)
+    real = pipeline.find_markers
+    bad = [V.FullResMarker(*p, 20, None) for p in pts]
+    bad[2] = V.FullResMarker(pts[2][0] - 400, pts[2][1] - 250, 20, None)
+    pipeline.find_markers = lambda im, prof, ratio: (bad, [])
+    try:
+        rej = pipeline.make_view(img, eng.profiles["bolt"], 1.0146, 167.9, C)
+    finally:
+        pipeline.find_markers = real
+    check("a skewed Bolt marker set (a false marker) is refused", rej["crop"] is None and "implausible" in rej["error"],
+          f"keystone {rej['keystone']}")
+    v = eng.make_view("bolt", hide(img, 2), g, C)
+    worst = max((math.hypot(d["x_rel"] - ref[k][0], d["y_rel"] - ref[k][1])
+                 for d in v["dets"] if d["ok"] for k in [(d["color"], d["shape"])] if k in ref), default=1)
+    check("a marker hidden by the arm: the saved markers are used, same pieces in the same places",
+          v["markers_src"] == "saved" and len([d for d in v["dets"] if d["ok"]]) == len(ref) and worst < 1e-4,
+          f"{v.get('cache_check', {}).get('matched')} of 4 markers still in place")
+    m = eng.make_view("bolt", np.roll(hide(img, 2), 20, axis=1), g, C)
+    check("camera moved 20 px: the saved markers are not used", m["crop"] is None and "not used" in m["error"])
+    import tempfile
+    from perception_engine import engine as E
+    with tempfile.TemporaryDirectory() as tmp:
+        old = E.MARKER_DIR
+        E.MARKER_DIR = Path(tmp)
+        try:
+            e1 = PerceptionEngine(link, WristSource("fake", link, use_ros=False, log=lambda m_: None), None,
+                                  watch_hz=0, log=lambda m_: None)
+            e1.make_view("bolt", img, g, C)                       # all 4 seen: saved to disk
+            e2 = PerceptionEngine(link, WristSource("fake", link, use_ros=False, log=lambda m_: None), None,
+                                  watch_hz=0, log=lambda m_: None)
+            r = e2.make_view("bolt", hide(img, 2), g, C)         # restarted engine, marker hidden at once
+        finally:
+            E.MARKER_DIR = old
+    check("engine restarted with a marker hidden: markers saved last session are used (checked first)",
+          r["markers_src"] == "saved")
+    w = eng.make_view("wrist", None, g, C)
+    check("wrist camera: no keystone limit, no saved markers", eng.profiles["wrist"].max_keystone is None
+          and "wrist" not in eng._mcache)
+
+
 def main():
+    import tempfile
+    from perception_engine import engine as E
+    tmp_dir = tempfile.TemporaryDirectory()
+    E.MARKER_DIR = Path(tmp_dir.name)         # the self-test never touches logs/engine/bolt_markers.npz
     for t in (test_repair, test_scoring, test_offsets, test_crop_maths, test_recovery_speed, test_engine,
-              test_4dec, test_camera_map):
+              test_4dec, test_camera_map, test_saved_markers):
         try:
             t()
         except Exception as e:
