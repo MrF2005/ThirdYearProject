@@ -52,17 +52,12 @@ def calibrate_robot(robot, force=False):
     return elapsed
 
 
-WRIST_TOL_DEG = 30.0         # 1.5 mm off-axis: 30 deg apart moves a corner 0.8 mm (a 3 deg tip lean costs more)
-
-
 def _read(robot, tag):
-    """(x_mm, y_mm, z_mm, wrist_deg, pose) with the tip's tilt printed."""
+    """Read the pose and print it with the tip's pitch and wrist angle (information only)."""
     p = robot.get_pose()
     spin = (math.degrees(p.yaw - p.roll) + 180) % 360 - 180     # rotation about vertical, tip down
-    tilt = 90.0 - abs(math.degrees(p.pitch))
-    print(f"  {tag:7s} x={p.x:.4f} y={p.y:.4f} z={p.z:.4f}  pitch={math.degrees(p.pitch):+.1f} wrist={spin:+.0f} deg"
-          + (f"  WARNING: tip {tilt:.0f} deg off vertical" if tilt > 3 else ""))
-    return p.x * 1000, p.y * 1000, p.z * 1000, spin, p
+    print(f"  {tag:7s} x={p.x:.4f} y={p.y:.4f} z={p.z:.4f}  pitch={math.degrees(p.pitch):+.1f} wrist={spin:+.0f} deg")
+    return p
 
 
 def calibrate_workspace(robot, name):
@@ -77,41 +72,26 @@ def calibrate_workspace(robot, name):
         print(f"TCP: {robot.get_tcp()}")
     except Exception as e:
         print(f"(TCP state not available: {e})")
-    # 4 Dec 2026: the point the robot reports sits ~1.5 mm off the wrist's rotation axis
-    # (scripts/tip_rotation_test.py), so a corner moves with the wrist angle. The wrist can't turn
-    # 180 deg with the tip straight down, so the markers are recorded at about the same wrist angle as
-    # marker 1 (within 30 deg, <= 0.8 mm); the tip must point straight down (within 3 deg), which
-    # matters more: at M4 the wrist can't match marker 1's angle without leaning the tip.
+    # 7 Dec 2026: removed the 4 Dec "straighten the tip" and "match marker 1's wrist angle" prompts.
+    # Each marker is recorded as soon as Enter is pressed; pitch and wrist angle are still printed.
+    # 7 Dec 2026: learning mode stays on for the whole marker phase (the arm moves freely and doesn't
+    # jolt the mat). It is re-checked before each marker in case something switched it off, and the
+    # motors only lock again once the tip is lifted clear, so re-engaging torque can't nudge the mat.
+    # On Ctrl+C or an error the finally block still turns it off.
+    print("Learning mode ON for all 4 markers: move the arm by hand.")
     robot.set_learning_mode(True)
-    ref = None
     try:
         for label in MARKER_LABELS:
+            if not robot.get_learning_mode():
+                print("  learning mode was off, turning it back on")
+                robot.set_learning_mode(True)
             input(f"Move the tip by hand to the centre of {label}, then press Enter... ")
-            while True:
-                x, y, z, spin, p = _read(robot, "now")
-                if 90.0 - abs(math.degrees(p.pitch)) > 3:
-                    if input("  Straighten the tip (pointing straight down), then Enter (f = record anyway): ").strip().lower() != "f":
-                        continue
-                if ref is None:
-                    break
-                diff = (spin - ref + 180) % 360 - 180
-                if abs(diff) <= WRIST_TOL_DEG:
-                    if abs(diff) > 8:
-                        print(f"  wrist {diff:+.0f} deg from marker 1's: about "
-                              f"{2 * 1.5 * math.sin(math.radians(abs(diff) / 2)):.1f} mm off-axis error at this corner (fine)")
-                    break
-                a = input(f"  wrist {diff:+.0f} deg from marker 1's angle (needs to be within +/-{WRIST_TOL_DEG:.0f}). "
-                          f"Turn the wrist about {abs(diff):.0f} deg, tip on the dot, then Enter: if the number "
-                          f"grows, turn the other way (f = record anyway): ").strip().lower()
-                if a == "f":
-                    print("  recorded at a different wrist angle: this corner may be off by up to 3 mm")
-                    break
-            if ref is None:
-                ref = spin
-                print(f"  wrist angle {ref:+.0f} deg: keep this at the other three markers (within {WRIST_TOL_DEG:.0f} deg)")
-            poses.append(p)
+            poses.append(_read(robot, "recorded"))
+        input("All 4 recorded. Lift the tip clear of the mat and hold the arm, then press Enter "
+              "to turn learning mode off (the motors lock)... ")
     finally:
         robot.set_learning_mode(False)
+        print("Learning mode OFF.")
 
     if name in robot.get_workspace_list():
         robot.delete_workspace(name)

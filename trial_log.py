@@ -13,6 +13,19 @@ ABBA blocks from the two can be read as one table:
     roll_deg, pitch_deg   gripper roll and pitch of the pick (est_yaw_deg ends up in roll)
     miss_dir    after a failed pick: m1..m4 (gripped off towards that marker), slipped, unsure
 
+Lighting columns (7 Dec 2026; the lighting conditions are the lab's own ceiling lights and window):
+
+    lights_on, blinds_open   1 / 0, set for the run with --lights / --blinds or asked once at the start
+                             (Enter keeps the last run's answer, saved in logs/last_lighting.json)
+    wrist_brightness, bolt_brightness   mean grey level of the raw workspace crop, 0-255
+    wrist_cast, bolt_cast               green cast index G / ((R + B) / 2) of the crop (1.0 = neutral)
+    wrist_clipped_pct, bolt_clipped_pct share of crop pixels with a channel >= 250 (washing out), in %
+
+The measured columns are means over the detection's frames, before any recovery, and only from the
+workspace crop: they are blank when that camera was not used or did not find the mat (the engine's
+logs/engine/<date>.jsonl report still has whole-frame values for those, marked "on": "frame").
+The original pipeline fills lights_on / blinds_open only.
+
 An existing results.csv with the old 17 columns is upgraded once (old rows get blanks in the new
 columns); a copy of the old file is kept in logs/ first.
 """
@@ -31,7 +44,12 @@ BASE_FIELDS = ["timestamp", "condition", "workspace", "trial", "shape_filter", "
                "found", "found_shape", "found_color", "est_x_mm", "est_y_mm", "est_z_mm",
                "est_yaw_deg", "detect_s", "total_s", "success", "notes"]
 EXTRA_FIELDS = ["pipeline", "version", "session_id", "cal_id", "bolt_frame", "roll_deg", "pitch_deg", "miss_dir"]
-RESULT_FIELDS = BASE_FIELDS + EXTRA_FIELDS
+LIGHT_SETTINGS = ["lights_on", "blinds_open"]
+LIGHT_MEASURES = ["brightness", "cast", "clipped_pct"]
+LIGHT_FIELDS = LIGHT_SETTINGS + [f"{cam}_{m}" for cam in ("wrist", "bolt") for m in LIGHT_MEASURES]
+RESULT_FIELDS = BASE_FIELDS + EXTRA_FIELDS + LIGHT_FIELDS
+LAST_LIGHTING = ROOT / "logs" / "last_lighting.json"
+LIGHTING = {}          # this run's lights_on / blinds_open, set by light_settings()
 SESSION_ID = datetime.now().strftime("%Y%m%d-%H%M%S")
 MISS_DIRS = {"1": "m1", "2": "m2", "3": "m3", "4": "m4", "s": "slipped", "u": "unsure"}
 _version = None
@@ -177,3 +195,61 @@ def log_event(event, data, log_dir=Path("logs/engine")):
             f.write(json.dumps(rec, default=str) + "\n")
     except OSError as e:
         print(f"(could not write {event} to {log_dir}: {e})")
+
+
+# ------------------------------------------------------------------ lighting (7 Dec 2026)
+
+def add_light_args(ap):
+    ap.add_argument("--lights", type=int, choices=[0, 1], default=None,
+                    help="ceiling lights on (1) or off (0) for this run; asked for if not given")
+    ap.add_argument("--blinds", type=int, choices=[0, 1], default=None,
+                    help="window blinds open (1) or closed (0) for this run; asked for if not given")
+
+
+def _ask01(question, last):
+    hint = f" [{last}]" if last in (0, 1) else ""
+    while True:
+        a = input(f"{question} 1 = yes, 0 = no{hint}: ").strip().lower()
+        if a == "" and last in (0, 1):
+            return last
+        if a in ("1", "y", "yes", "on", "open"):
+            return 1
+        if a in ("0", "n", "no", "off", "closed"):
+            return 0
+        print("  Type 1 or 0.")
+
+
+def light_settings(args):
+    """lights_on / blinds_open for this run, from --lights / --blinds or asked once. Sets LIGHTING."""
+    try:
+        last = json.loads(LAST_LIGHTING.read_text())
+    except (OSError, ValueError):
+        last = {}
+    lights = args.lights if getattr(args, "lights", None) is not None else \
+        _ask01("Ceiling lights on?", last.get("lights_on"))
+    blinds = args.blinds if getattr(args, "blinds", None) is not None else \
+        _ask01("Blinds open?", last.get("blinds_open"))
+    LIGHTING.clear()
+    LIGHTING.update(lights_on=int(lights), blinds_open=int(blinds))
+    try:
+        LAST_LIGHTING.parent.mkdir(exist_ok=True)
+        LAST_LIGHTING.write_text(json.dumps(dict(LIGHTING, time=datetime.now().isoformat(timespec="seconds"))))
+    except OSError:
+        pass
+    print(f"Lighting for this run: lights_on {LIGHTING['lights_on']}, blinds_open {LIGHTING['blinds_open']} "
+          "(start a new run if you change them)")
+    return dict(LIGHTING)
+
+
+def light_columns(perception=None):
+    """The lighting columns for one trial: this run's settings plus, from the engine's report of the
+    last detection, each camera's measured light on the mat."""
+    row = {k: LIGHTING.get(k, "") for k in LIGHT_SETTINGS}
+    r = getattr(perception, "last_report", None) or {}
+    for cam in ("wrist", "bolt"):
+        light = ((r.get("cameras") or {}).get(cam) or {}).get("light") or {}
+        on_mat = light.get("on") == "mat"
+        for m in LIGHT_MEASURES:
+            row[f"{cam}_{m}"] = light.get(m, "") if on_mat else ""
+    return row
+

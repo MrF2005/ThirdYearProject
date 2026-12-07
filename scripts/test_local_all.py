@@ -286,6 +286,7 @@ def run_trial(robot, lp, logic, execution, cell, trial, args, session_id, writer
         row["notes"] = (row["notes"] + " | " + tail).strip(" |") + run_tag(lp)
         cal_id, bolt_frame = trial_log.engine_info(lp)
         row.update(trial_log.extras(cal_id, bolt_frame, plan=plan, det=det if det is not None and det.found else None))
+        row.update(trial_log.light_columns(lp))      # 7 Dec 2026: lighting columns
         writer.writerow({k: v for k, v in row.items() if k in FIELDS})
         f.flush()
         log_trial(lp, row, args.perception, args.frames)
@@ -437,6 +438,7 @@ def main():
                     help="pick even if the Bolt delivers smaller frames than the engine asked for")
     ap.add_argument("--no-repair", action="store_true", help="do not retry pieces the strict colour mask cut up")
     ap.add_argument("--min-score", type=float, default=0.0, help="dual: do not pick below this accuracy score")
+    trial_log.add_light_args(ap)
     args = ap.parse_args()
 
     if args.summary:
@@ -471,6 +473,7 @@ def main():
               "(reflection, 18 Nov). Record the blinds in the lighting field.")
     lighting = args.lighting if args.lighting is not None else \
         input("Lighting and conditions (e.g. 'ceiling lights, blinds closed, 15:10'): ").strip()
+    light = trial_log.light_settings(args)   # 7 Dec 2026: 1/0 columns in results.csv
 
     from execution.connection import connect_engine
     from execution import Executor, ensure_ready
@@ -498,7 +501,7 @@ def main():
 
         SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
         info = {"session_id": session_id, "started": datetime.now().isoformat(timespec="seconds"),
-                "args": vars(args), "lighting": lighting, "host": args.host,
+                "args": vars(args), "lighting": lighting, "lighting_01": light, "host": args.host,
                 "workspace_ratio": lp.ratio, "ws_short_mm": round(lp.ws_short_mm, 2),
                 "mm_per_px": round(lp.mm_per_px, 4), "piece_sizes": lp.sizes,
                 "calibration_id": lp.geom.get("cal_id"), "workspace_corners_mm": lp.geom.get("corners_mm"),

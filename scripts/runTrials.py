@@ -141,6 +141,7 @@ def run(robot, args):
 
 def trials(robot, args, perception):
     logic = make_logic(args)
+    trial_log.light_settings(args)          # 7 Dec 2026: lights_on / blinds_open for the run
     print(logic.describe())
     execution = Executor(robot, args.speed)
     print(f"Session {trial_log.SESSION_ID}, {trial_log.PIPELINE} pipeline, {trial_log.version()}")
@@ -227,6 +228,7 @@ def trials(robot, args, perception):
                 row["notes"] = (row["notes"] + run_tag(perception)).strip(" |")
                 cal_id, bolt_frame = trial_log.engine_info(perception)
                 row.update(trial_log.extras(cal_id, bolt_frame, plan=plan, det=det if det is not None and det.found else None))
+                row.update(trial_log.light_columns(perception))      # 7 Dec 2026: lighting columns
                 writer.writerow({k: v for k, v in row.items() if k in FIELDS})
                 f.flush()
                 log_trial(perception, row, args.perception, args.frames)
@@ -285,6 +287,7 @@ def main():
     ap.add_argument("--no-require-4k", dest="require_4k", action="store_false",
                     help="pick even if the Bolt delivers smaller frames than the engine asked for")
     ap.add_argument("--no-repair", action="store_true", help="do not retry pieces the strict colour mask cut up")
+    trial_log.add_light_args(ap)
     args = ap.parse_args()
     if args.trials is None:
         args.trials = UNLIMITED if args.interactive else 10

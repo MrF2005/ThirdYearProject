@@ -119,6 +119,9 @@ def make_view(img, prof, ratio, ws_short_mm, colours, shape="ANY", tolerance=0.2
     if img is None:
         view["error"] = f"no {prof.name} frame"
         return view
+    # 7 Dec 2026: light on the raw frame (before any recovery); replaced by the raw workspace crop below
+    # once the markers are found. light_on says which, so frame values are not mistaken for mat values.
+    view["light"], view["light_on"] = vision.light_stats(img), "frame"
     on = (recovery or {}).get("rec_on", "crop")
     work = vision.recover(img, recovery) if recovery and on == "frame" else img
     whole = bool(recovery) and on == "frame"
@@ -146,11 +149,27 @@ def make_view(img, prof, ratio, ws_short_mm, colours, shape="ANY", tolerance=0.2
         view["markers_src"] = "rejected"
         return view
     crop, _ = vision.warp_workspace_px(work, ordered, ratio, prof.crop_short_px)
+    raw_crop = crop if work is img else vision.warp_workspace_px(img, ordered, ratio, prof.crop_short_px)[0]
+    view["light"], view["light_on"] = vision.light_stats(raw_crop), "mat"
     if not whole:
         crop = recover_crop(crop, recovery, mm)
     view.update(crop=crop, ordered=ordered, px_per_mm=vision.marker_quad_px_per_mm(ordered, ws_short_mm, ratio),
                 dets=detect(crop, prof, mm, colours, shape, tolerance, repair))
     return view
+
+
+def mean_light(views):
+    """Mean light_stats over a detection's frames, preferring the mat crop; None if no frame had any.
+
+    7 Dec 2026: {"brightness", "cast", "clipped_pct", "on": "mat" | "frame", "frames": n}."""
+    have = [v for v in views if v.get("light")]
+    mat = [v for v in have if v.get("light_on") == "mat"]
+    use = mat or have
+    if not use:
+        return None
+    out = {k: round(sum(v["light"][k] for v in use) / len(use), 3) for k in ("brightness", "cast", "clipped_pct")}
+    out.update(on="mat" if mat else "frame", frames=len(use))
+    return out
 
 
 class MarkerCache:

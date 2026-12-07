@@ -696,6 +696,21 @@ def detect_local(crop, s, max_objects=10):
     return next(iter(masks.values())), [d for d in dets if d["ok"]]
 
 
+def light_stats(img):
+    """Light on the mat, for the lighting columns of results.csv (7 Dec 2026).
+
+    brightness  mean grey level, 0-255
+    cast        green cast index G / ((R + B) / 2), as image_stats' green_cast (1.0 = neutral)
+    clipped_pct share of pixels with any channel >= 250 (washing out, as near m3 on 18 Nov), in %
+    """
+    if img is None or getattr(img, "size", 0) == 0:
+        return None
+    b, g, r = (float(v) for v in img.reshape(-1, 3).mean(axis=0))
+    return {"brightness": round(float(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).mean()), 1),
+            "cast": round(g / max((r + b) / 2.0, 1e-6), 3),
+            "clipped_pct": round(100.0 * float((img.max(axis=2) >= 250).mean()), 2)}
+
+
 def image_stats(img, bins=64):
     """Brightness, channel means, green cast index and a normalised RGB histogram."""
     hist = [cv2.calcHist([img], [c], None, [bins], [0, 256]).ravel() for c in (2, 1, 0)]

@@ -435,7 +435,8 @@ class PerceptionEngine:
                                           "recovered_on": sorted({v.get("recovered_on", "none") for v in r[0]}),
                                           "candidates": pipeline.candidate_log(r[0][0]["dets"])
                                           if r[0][0]["crop"] is not None else r[0][0]["error"],
-                                          "frame_age_s": [round(t0 - v["frame_t"], 3) for v in r[0]]}
+                                          "frame_age_s": [round(t0 - v["frame_t"], 3) for v in r[0]],
+                                          "light": pipeline.mean_light(r[0])}
         if len(cams) == 1 and n == 1:
             return self._detect_single(cams[0], views.get(cams[0]), ws, height_offset, geom, label, report, t0)
         return self._detect_scored(cams, views, ws, height_offset, geom, colours, tolerance, min_score, label,

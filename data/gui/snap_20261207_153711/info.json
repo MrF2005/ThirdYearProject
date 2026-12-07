@@ -1,0 +1,165 @@
+{
+  "time": "2026-12-07T15:37:11",
+  "source": "robot 10.30.18.12",
+  "workspace_ratio": 1.1634358167648315,
+  "mm_per_px": 0.7104897417120999,
+  "settings": {
+    "view": "bolt",
+    "paused": false,
+    "undistort": false,
+    "workspace": "Test_2",
+    "deg_brightness": 1.0,
+    "deg_shadow": 0.0,
+    "deg_shadow_angle": 30,
+    "deg_shadow_pos": 0.5,
+    "deg_shadow_soft": 40,
+    "deg_blur": 0,
+    "deg_noise": 0,
+    "rec_grayworld": false,
+    "rec_retinex": false,
+    "rec_clahe": false,
+    "rec_clahe_clip": 2.0,
+    "rec_gamma": 1.0,
+    "color": "ALL",
+    "hsv_min": [
+      15,
+      80,
+      75
+    ],
+    "hsv_max": [
+      160,
+      255,
+      255
+    ],
+    "invert_hue": true,
+    "morph": 5,
+    "min_area": 150,
+    "ignore_corners": true,
+    "niryo_presets": false,
+    "size_filter": true,
+    "size_tol": 0.2,
+    "split_touching": true,
+    "repair": true,
+    "canny_lo": 50,
+    "canny_hi": 150,
+    "bolt_deg_rec": false
+  },
+  "stats": {
+    "brightness": 98.91240234375,
+    "mean_rgb": [
+      99.91688802083333,
+      98.13699544270834,
+      100.04835611979166
+    ],
+    "green_cast": 0.98154052584952,
+    "width": 640,
+    "height": 480,
+    "fps": 34.33539640423707,
+    "grab_ms": 211.03906631469727,
+    "proc_ms": 4.938840866088867,
+    "brightness_raw": 98.91240234375,
+    "markers_found": 0,
+    "workspace_ok": false,
+    "detections": []
+  },
+  "robot": {
+    "connected": true,
+    "host": "10.30.18.12",
+    "frames": "TCP (pauses while moving)",
+    "error": "",
+    "workspaces": [
+      "",
+      "567",
+      "789",
+      "Matt",
+      "Test_1",
+      "Test_2",
+      "Test_2_auto",
+      "a_workspace",
+      "base plate",
+      "base_plate",
+      "grabngo",
+      "workspace_1",
+      "workspace_trial"
+    ],
+    "intrinsics": {
+      "fx": 508.069,
+      "fy": 506.445,
+      "cx": 332.821,
+      "cy": 242.984
+    },
+    "ratio": 1.1634358167648315,
+    "mm_per_px": 0.7104897417120999,
+    "calibration_needed": false,
+    "rpi_temperature": 52.0,
+    "hw_error": "''",
+    "motor_errors": false,
+    "learning_mode": false,
+    "tool": "NONE",
+    "status_time": 1796657809.405733
+  },
+  "last_robot_detection": null,
+  "bolt": {
+    "enabled": true,
+    "live": true,
+    "label": "Femto Bolt RGB (index 0, 3840x2160) (via the perception engine)",
+    "error": "",
+    "width": 3840,
+    "height": 2160,
+    "fps": 9.776537516582955,
+    "proc_ms": 16.297101974487305,
+    "markers_found": 4,
+    "workspace_ok": true,
+    "marker_scale": 0.5,
+    "keystone": 0.016056858148213015,
+    "px_per_mm": 4.269189321252775,
+    "mm_per_px": 0.35524487085604994,
+    "crop_px": 400,
+    "brightness": 122.62452088155864,
+    "clipped": 0.012453462577160493,
+    "hsv_source": "Bolt HSV",
+    "detections": []
+  },
+  "bolt_hsv": {
+    "RED": [
+      [
+        15,
+        80,
+        75
+      ],
+      [
+        160,
+        255,
+        255
+      ],
+      true
+    ],
+    "GREEN": [
+      [
+        40,
+        100,
+        75
+      ],
+      [
+        96,
+        255,
+        255
+      ],
+      false
+    ],
+    "BLUE": [
+      [
+        97,
+        100,
+        85
+      ],
+      [
+        130,
+        255,
+        255
+      ],
+      false
+    ]
+  },
+  "accuracy_scores": []
+}
