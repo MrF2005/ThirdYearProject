@@ -490,7 +490,7 @@ def main():
                               wrist_frames=args.wrist_frames, recovery=pipeline.parse_recovery(args.recovery, args.recovery_on),
                               repair=not args.no_repair, xy_model=args.xy_map)
         print(lp.describe())
-        logic = TaskLogic(args.dx, args.dy)
+        logic = TaskLogic(args.dx, args.dy, height_offset_m=args.height_offset)
         if args.bolt_dx is not None or args.bolt_dy is not None:
             bx, by = logic.offset_for("bolt")
             logic.offsets["bolt"] = (bx if args.bolt_dx is None else args.bolt_dx,

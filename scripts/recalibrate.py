@@ -173,7 +173,7 @@ def main():
         input(f"Place ONE {' '.join(args.color)} {args.shape} piece at the centre of the mat, then press Enter... ")
 
         det = Perception(robot, args.workspace, args.shape, args.color, args.height_offset).detect()
-        plan = TaskLogic(args.dx, args.dy).decide(det)
+        plan = TaskLogic(args.dx, args.dy, height_offset_m=args.height_offset).decide(det)
         log["verify_found"] = int(det.found)
         if plan is None:
             print("Nothing detected. Check lighting and the piece, then rerun this script.")

@@ -120,7 +120,7 @@ def matches(det, shape, colours):
 
 
 def make_logic(args):
-    logic = TaskLogic(args.dx, args.dy)
+    logic = TaskLogic(args.dx, args.dy, height_offset_m=args.height_offset)
     if args.bolt_dx is not None or args.bolt_dy is not None:
         bx, by = logic.offset_for("bolt")
         logic.offsets["bolt"] = (bx if args.bolt_dx is None else args.bolt_dx, by if args.bolt_dy is None else args.bolt_dy)
@@ -146,7 +146,7 @@ def trials(robot, args, perception):
     execution = Executor(robot, args.speed)
     print(f"Session {trial_log.SESSION_ID}, {trial_log.PIPELINE} pipeline, {trial_log.version()}")
     trial_log.log_event("run_start", {"script": "runTrials.py", "args": vars(args), "version": trial_log.version(),
-                                     "pick_offsets_mm": logic.offsets, "engine_describe": perception.describe()})
+                                     "pick_offsets_mm": logic.offsets, "pick_height": logic.describe_height(), "engine_describe": perception.describe()})
 
     trial_log.prepare_results(RESULTS_FILE)
     new_file = not RESULTS_FILE.exists()
@@ -203,6 +203,7 @@ def trials(robot, args, perception):
                                notes=(f"[{args.perception}] " + plan.note + (" | " + det.note if det.note else "")).strip())
                     print(f"  Detected {det.color} {det.shape} at "
                           f"({row['est_x_mm']}, {row['est_y_mm']}, {row['est_z_mm']}) mm")
+                    print(f"  Grasp at ({plan.x * 1000:.1f}, {plan.y * 1000:.1f}, {plan.z * 1000:.1f}) mm")
                     if args.interactive and not matches(det, shape, colours):
                         print(f"  WARNING: asked for {colours[0]} {shape}, detected {det.color} {det.shape}")
                         row["notes"] += " | WRONG PIECE"

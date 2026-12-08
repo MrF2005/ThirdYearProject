@@ -1,0 +1,12 @@
+{
+  "about": "Example only. scripts/height_probe.py writes configs/pick_height.json (gitignored). grasp_mm = gripper pose z for a good grasp minus the calibrated workspace plane z at that spot (mm). With points present, task_logic/planner.py picks at plane + grasp_mm and ignores --height-offset.",
+  "workspace": "Test_2",
+  "cal_id": "000000",
+  "piece_height_mm": 10.0,
+  "measured": "2026-12-08T16:00:00",
+  "points": [
+    {"name": "centre", "x": 256.0, "y": 0.0, "grasp_mm": -5.5},
+    {"name": "m1", "x": 300.0, "y": -50.0, "grasp_mm": -5.0},
+    {"name": "m3", "x": 210.0, "y": 50.0, "grasp_mm": -6.5}
+  ]
+}
