@@ -122,12 +122,13 @@ def fit_grasp(points):
 
 class TaskLogic:
     def __init__(self, dx_mm=None, dy_mm=None, offsets=None, use_correction=True, height_offset_m=None,
-                 height=None):
+                 height=None, measured_height=True):
         """offsets: {camera: (dx_mm, dy_mm)}; dx_mm / dy_mm, if given, replace the wrist's (as --dx/--dy did).
 
         height_offset_m: the height offset the perception layer already put into Detection.z (the scripts'
         --height-offset). With it and measured grasp points (configs/pick_height.json), the grasp z is set
-        from those instead: plane + grasp_mm at that spot (scripts/height_probe.py). Without either,
+        from those instead: plane + grasp_mm at that spot (scripts/height_probe.py).
+        measured_height=False keeps Detection.z (an explicit --height-offset, e.g. a hover test). Without either,
         Detection.z is used unchanged (the behaviour before 8 Dec 2026)."""
         self.offsets = dict(offsets) if offsets is not None else load_offsets()
         if dx_mm is not None or dy_mm is not None:
@@ -142,7 +143,8 @@ class TaskLogic:
         self.height = dict(height) if height is not None else load_height()
         self.height_offset_m = height_offset_m
         self.grasp, self.grasp_text = (None, "")
-        if height_offset_m is not None:
+        self.measured_height = measured_height
+        if height_offset_m is not None and measured_height:
             self.grasp, self.grasp_text = fit_grasp(self.height.get("points") or [])
         self.last_height = None
 
@@ -164,12 +166,14 @@ class TaskLogic:
     def describe_height(self):
         if self.grasp is None:
             ho = "" if self.height_offset_m is None else f" {self.height_offset_m * 1000:+.1f} mm"
+            if not self.measured_height:
+                return f"grasp height: workspace plane + height offset{ho} (given on the command line)"
             return (f"grasp height: workspace plane + height offset{ho} (no measured grasp points in "
                     f"{HEIGHT_FILE}; scripts/height_probe.py measures them)")
         h = self.height
         piece = f", piece {h['piece_height_mm']:.1f} mm" if h.get("piece_height_mm") else ""
         cal = f", measured on cal {h['cal_id']}" if h.get("cal_id") else ""
-        return f"grasp height: {self.grasp_text}{piece}{cal} (--height-offset ignored)"
+        return f"grasp height: {self.grasp_text}{piece}{cal} (an explicit --height-offset overrides it)"
 
     def grasp_z(self, det_z, x_mm, y_mm):
         """(z in m, dz in mm vs Detection.z). Detection.z = plane + height_offset; returns plane + grasp_mm

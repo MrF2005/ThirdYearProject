@@ -15,7 +15,8 @@ lift it to prove it holds, then record. The recorded value is
     grasp_mm = gripper pose z  -  calibrated workspace plane z at that spot (height offset 0)
 
 which task_logic/planner.py then uses for every pick (a plane through 3+ points, so the whole mat is
-covered): grasp z = plane + grasp_mm. --height-offset is ignored while points exist.
+covered): grasp z = plane + grasp_mm. Giving --height-offset explicitly (e.g. 0.02 for a hover test)
+overrides the points for that run.
 
     python3 scripts/height_probe.py                        # centre, m1-m4, piece 10 mm
     python3 scripts/height_probe.py --points centre m3     # just two spots

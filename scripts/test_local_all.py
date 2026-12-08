@@ -416,7 +416,8 @@ def main():
     ap.add_argument("--dy", type=float, default=None, help="wrist pick offset y, mm (default: configs/pick_offsets.json)")
     ap.add_argument("--bolt-dx", type=float, default=None, help="Bolt pick offset x, mm (default: configs/pick_offsets.json)")
     ap.add_argument("--bolt-dy", type=float, default=None, help="Bolt pick offset y, mm (default: configs/pick_offsets.json)")
-    ap.add_argument("--height-offset", type=float, default=-0.0055)
+    ap.add_argument("--height-offset", type=float, default=None,
+                    help="metres. Given explicitly (e.g. 0.02 for a hover test) it wins over configs/pick_height.json; default -0.0055 when no grasp points are measured")
     ap.add_argument("--size-tol", type=float, default=0.20)
     ap.add_argument("--settle", type=float, default=0.0, help="seconds to wait at the observation pose")
     ap.add_argument("--lighting", help="lighting and conditions (asked for if not given)")
@@ -440,6 +441,9 @@ def main():
     ap.add_argument("--min-score", type=float, default=0.0, help="dual: do not pick below this accuracy score")
     trial_log.add_light_args(ap)
     args = ap.parse_args()
+    args.height_offset_given = args.height_offset is not None   # 8 Dec 2026: explicit wins over measured
+    if args.height_offset is None:
+        args.height_offset = -0.0055
 
     if args.summary:
         summarise(args.condition)
@@ -490,7 +494,8 @@ def main():
                               wrist_frames=args.wrist_frames, recovery=pipeline.parse_recovery(args.recovery, args.recovery_on),
                               repair=not args.no_repair, xy_model=args.xy_map)
         print(lp.describe())
-        logic = TaskLogic(args.dx, args.dy, height_offset_m=args.height_offset)
+        logic = TaskLogic(args.dx, args.dy, height_offset_m=args.height_offset,
+                  measured_height=not args.height_offset_given)
         if args.bolt_dx is not None or args.bolt_dy is not None:
             bx, by = logic.offset_for("bolt")
             logic.offsets["bolt"] = (bx if args.bolt_dx is None else args.bolt_dx,

@@ -108,12 +108,16 @@ def main():
                     help="auto-calibrate even if the robot reports it is calibrated")
     ap.add_argument("--shape", default="square", choices=["any", "square", "circle"])
     ap.add_argument("--color", nargs="+", default=["red"], choices=["any", "red", "green", "blue"])
-    ap.add_argument("--height-offset", type=float, default=-0.0055, help="metres (standing correction)")
+    ap.add_argument("--height-offset", type=float, default=None,
+                    help="metres. Given explicitly (e.g. 0.02 for a hover test) it wins over configs/pick_height.json; default -0.0055 when no grasp points are measured")
     ap.add_argument("--dx", type=float, default=0.0, help="pick offset along robot x, mm")
     ap.add_argument("--dy", type=float, default=0.0, help="pick offset along robot y, mm (standing correction; 0 since 1 Dec)")
     ap.add_argument("--speed", type=int, default=50, help="max arm velocity percent")
     ap.add_argument("--notes", default="", help="free-text note stored in the log")
     args = ap.parse_args()
+    args.height_offset_given = args.height_offset is not None   # 8 Dec 2026: explicit wins over measured
+    if args.height_offset is None:
+        args.height_offset = -0.0055
 
     now = datetime.now()
     prev = last_ratio(args.workspace)
@@ -173,7 +177,8 @@ def main():
         input(f"Place ONE {' '.join(args.color)} {args.shape} piece at the centre of the mat, then press Enter... ")
 
         det = Perception(robot, args.workspace, args.shape, args.color, args.height_offset).detect()
-        plan = TaskLogic(args.dx, args.dy, height_offset_m=args.height_offset).decide(det)
+        plan = TaskLogic(args.dx, args.dy, height_offset_m=args.height_offset,
+                  measured_height=not args.height_offset_given).decide(det)
         log["verify_found"] = int(det.found)
         if plan is None:
             print("Nothing detected. Check lighting and the piece, then rerun this script.")
