@@ -84,10 +84,13 @@ def recover_crop(crop, s, mm_per_px):
     return out
 
 
-def find_markers(img, prof, ratio):
-    """(ordered, candidates): the 4 workspace markers with sub-pixel centres, or (None, candidates)."""
+def find_markers(img, prof, ratio, prior=None):
+    """(ordered, candidates): the 4 workspace markers with sub-pixel centres, or (None, candidates).
+
+    prior: the fixed camera's last good corners (any_scale only, 8 Dec 2026), see vision.select_workspace."""
     if prof.markers == "any_scale":
-        ordered, cands, _ = vision.find_workspace_any_scale(img, ratio)
+        ks = prof.max_keystone if prof.max_keystone is not None else vision.WS_MAX_KEYSTONE
+        ordered, cands, _ = vision.find_workspace_any_scale(img, ratio, prior=prior, max_keystone=ks)
         return ordered, cands
     ordered, cands = vision.find_workspace(img, ratio)
     if ordered is None:
@@ -105,13 +108,14 @@ def detect(crop, prof, mm_per_px, colours, shape="ANY", tolerance=0.20, repair=T
 
 
 def make_view(img, prof, ratio, ws_short_mm, colours, shape="ANY", tolerance=0.20, recovery=None,
-              repair=True, fixed=None):
+              repair=True, fixed=None, prior=None):
     """One frame through the whole pipeline.
 
     Returns {"crop", "ordered", "px_per_mm", "dets", "error", "mm_per_px", "keystone", "markers_src"};
     crop is None on failure. px_per_mm is source-image pixels per mm on the mat (logged; the score's
     tie-break). fixed: 4 marker centres [[x, y], ...] in full-resolution pixels to use instead of
-    finding the markers in this frame (MarkerCache, 4 Dec 2026).
+    finding the markers in this frame (MarkerCache, 4 Dec 2026). prior: the last good corners, so a
+    set of markers far from them (e.g. keyboard keys) is refused (8 Dec 2026).
     """
     mm = prof.mm_per_px(ws_short_mm)
     view = {"crop": None, "ordered": None, "px_per_mm": None, "dets": [], "error": "", "mm_per_px": mm,
@@ -129,11 +133,11 @@ def make_view(img, prof, ratio, ws_short_mm, colours, shape="ANY", tolerance=0.2
         ordered = [vision.FullResMarker(x, y, 20, "saved") for x, y in fixed]
         view["markers_src"] = "saved"
     else:
-        ordered, _ = find_markers(work, prof, ratio)
+        ordered, _ = find_markers(work, prof, ratio, prior)
         if ordered is None and recovery and on == "auto":
             # markers lost: try again on the recovered whole frame (what the original pipeline did)
             work = vision.recover(img, recovery)
-            ordered, _ = find_markers(work, prof, ratio)
+            ordered, _ = find_markers(work, prof, ratio, prior)
             whole = ordered is not None
         view["markers_src"] = "found" if ordered is not None else None
     view["recovered_on"] = "frame" if whole else ("crop" if recovery else "none")

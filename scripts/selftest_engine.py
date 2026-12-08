@@ -15,6 +15,7 @@ Checks the 1 Dec changes against the saved snapshots in data/gui/ and snapshots/
      (frames older than the last motion are not used), ROS-stream wrist frames
   7. the 4 Dec changes: where recovery runs (crop, frame, auto), the 4K check, results.csv upgrade,
      the shared calibration id, the previous ratio per workspace, the robot owner file
+  8. the 8 Dec marker checks: keyboard keys beside the mat are never taken for workspace markers
 """
 import glob
 import math
@@ -495,7 +496,7 @@ def _test_saved_markers():
     real = pipeline.find_markers
     bad = [V.FullResMarker(*p, 20, None) for p in pts]
     bad[2] = V.FullResMarker(pts[2][0] - 400, pts[2][1] - 250, 20, None)
-    pipeline.find_markers = lambda im, prof, ratio: (bad, [])
+    pipeline.find_markers = lambda im, prof, ratio, prior=None: (bad, [])
     try:
         rej = pipeline.make_view(img, eng.profiles["bolt"], 1.0146, 167.9, C)
     finally:
@@ -531,13 +532,86 @@ def _test_saved_markers():
           and "wrist" not in eng._mcache)
 
 
+def _draw_keys(im, x, y, rows, cols, pitch, w):
+    """Synthetic keyboard: dark keycaps (gap, cap, dished top) with a white letter, like the Bolt sees them."""
+    letters = "OQDB80OPQD"
+    for r in range(rows):
+        for c in range(cols):
+            cx, cy = x + c * pitch + r * pitch // 4, y + r * pitch
+            x0, y0, i = cx - w // 2, cy - w // 2, max(2, w // 8)
+            cv2.rectangle(im, (x0 - i // 2, y0 - i // 2), (x0 + w + i // 2, y0 + w + i // 2), (20, 20, 20), -1)
+            cv2.rectangle(im, (x0, y0), (x0 + w, y0 + w), (40, 40, 42), -1)
+            cv2.rectangle(im, (x0 + i, y0 + i), (x0 + w - i, y0 + w - i), (62, 62, 64), -1)
+            fs = w / 55.0
+            ch = letters[(r * cols + c) % len(letters)]
+            (tw, th), _ = cv2.getTextSize(ch, cv2.FONT_HERSHEY_SIMPLEX, fs, max(1, w // 20))
+            cv2.putText(im, ch, (cx - tw // 2, cy + th // 2), cv2.FONT_HERSHEY_SIMPLEX, fs, (235, 235, 235),
+                        max(1, w // 20), cv2.LINE_AA)
+    return im
+
+
+def test_keyboard_markers():
+    """8 Dec 2026: keyboard keys (and other square, high-contrast blobs) are never taken for markers."""
+    print("\n[8] keyboard keys are not workspace markers")
+    from perception_engine import fake
+    from perception_engine.engine import PerceptionEngine, RobotLink
+    from perception_engine.sources import WristSource
+    for f in ("snapshots/bolt_live/bolt_20261201_150231_raw.jpg", "data/gui/snap_20261207_153711/bolt_raw.jpg"):
+        img = cv2.imread(f)
+        truth, _, _ = V.find_workspace_any_scale(img, 1.0)
+        pts = [m.center_f() for m in truth]
+        side = math.dist(pts[0], pts[1])
+        key = int(side * 0.12)                          # ~18 mm keys on a ~170 mm workspace
+        name = f.split("/")[-1]
+
+        def err(o):
+            return max(math.dist(m.center_f(), p) for m, p in zip(o, pts)) if o else None
+        kb = _draw_keys(img.copy(), int(pts[3][0] + key), int(pts[3][1] + key), 3, 8, int(key * 1.2), key)
+        o, cands, _ = V.find_workspace_any_scale(kb, 1.0)
+        nref = sum(1 for c in cands if c.rejected and c.rejected != "not part of the workspace")
+        check(f"{name}: keyboard beside the mat, all 4 markers seen: same corners", o is not None and err(o) < 2,
+              f"corner error {err(o)} px, {nref} candidates refused as not marker-like")
+        for hidden in range(4):
+            im = kb.copy()
+            x, y = map(int, pts[hidden])
+            r = int(key * 0.9)
+            cv2.circle(im, (x, y), r, (200, 160, 60), -1)          # the arm over a marker
+            near = _draw_keys(im, int(pts[hidden][0] + key * 1.5), int(pts[hidden][1] + key * 1.5), 2, 3,
+                              int(key * 1.2), key)
+            o, _, _ = V.find_workspace_any_scale(near, 1.0)
+            check(f"{name}: marker {hidden + 1} hidden, keys nearby: no workspace rather than a key as a marker",
+                  o is None, f"corner error {err(o)} px" if o else "")
+    # through the engine: a hidden marker plus keys falls back to the saved (real) corners
+    img = cv2.imread("snapshots/bolt_live/bolt_20261201_150231_raw.jpg")
+    link = RobotLink("fake", factory=lambda h: fake.FakeRobot(h, motion_s=0.0), log=lambda m_: None)
+    eng = PerceptionEngine(link, WristSource("fake", link, use_ros=False, log=lambda m_: None), None, watch_hz=0,
+                           log=lambda m_: None)
+    g, C = {"ratio": 1.0146, "ws_short_mm": 167.9}, ["RED", "GREEN", "BLUE"]
+    clean = eng.make_view("bolt", img, g, C)
+    pts = [m.center_f() for m in clean["ordered"]]
+    side = math.dist(pts[0], pts[1])
+    key = int(side * 0.12)
+    im = img.copy()
+    cv2.circle(im, tuple(map(int, pts[2])), int(key * 0.9), (200, 160, 60), -1)
+    im = _draw_keys(im, int(pts[2][0] + key * 1.5), int(pts[2][1] + key * 1.5), 2, 3, int(key * 1.2), key)
+    v = eng.make_view("bolt", im, g, C)
+    check("engine: marker hidden and keys nearby: the saved corners are used, not a key",
+          v["markers_src"] == "saved" and v["crop"] is not None, v.get("error", ""))
+    # a saved corner file that already holds a key (written before this fix) is not trusted
+    eng._mcache["bolt"].pts = [list(p) for p in pts]
+    eng._mcache["bolt"].pts[2] = [pts[2][0] + 400, pts[2][1] + 250]
+    v = eng.make_view("bolt", img, g, C)
+    check("engine: implausible saved corners are dropped and the real markers found again",
+          v["markers_src"] == "found" and max(math.dist(a.center_f(), b) for a, b in zip(v["ordered"], pts)) < 1)
+
+
 def main():
     import tempfile
     from perception_engine import engine as E
     tmp_dir = tempfile.TemporaryDirectory()
     E.MARKER_DIR = Path(tmp_dir.name)         # the self-test never touches logs/engine/bolt_markers.npz
     for t in (test_repair, test_scoring, test_offsets, test_crop_maths, test_recovery_speed, test_engine,
-              test_4dec, test_camera_map, test_saved_markers):
+              test_4dec, test_camera_map, test_saved_markers, test_keyboard_markers):
         try:
             t()
         except Exception as e:

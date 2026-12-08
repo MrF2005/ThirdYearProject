@@ -322,6 +322,10 @@ class VisionApp:
         self.bolt_hsv = load_bolt_hsv()                     # configs/bolt_hsv.json over HSV_TUNED
         self.bolt_sizes = load_piece_sizes(BOLT_SIZES_FILE)  # {} -> true piece sizes
         self.bolt_last, self.bolt_stats = {}, {"enabled": False}
+        # 8 Dec 2026: the Bolt's last good marker centres (in memory only): the prior that stops keyboard keys
+        # being taken for markers, and held for frames where a marker is hidden by the arm
+        self.bolt_mcache = pipeline.MarkerCache()
+        self.bolt_marker_r = 20
         self.wrist_last = {}
         self.scoreboard = scoring.ScoreBoard(window=8)
         self.scores, self.scores_t = [], 0.0
@@ -650,7 +654,7 @@ class VisionApp:
     def process_bolt(self, raw, s):
         t0 = time.time()
         img = V.recover(V.degrade(raw, s, self.rng), s) if s["bolt_deg_rec"] else raw
-        ordered, cands, scale = V.find_workspace_any_scale(img, self.ratio)
+        ordered, cands, scale, markers_src, markers_why = self.bolt_markers(img)
         crop, H = V.warp_workspace_px(img, ordered, self.ratio, self.bolt_crop_px) if ordered else (None, None)
         mm = self.bolt_mm_per_px()
         table = self.bolt_hsv_table(s)
@@ -673,7 +677,10 @@ class VisionApp:
         self.bolt_stats = {
             "enabled": True, "live": True, "label": self.bolt.label, "error": "",
             "width": raw.shape[1], "height": raw.shape[0], "fps": getattr(self.bolt, "fps", 0.0),
-            "proc_ms": (time.time() - t0) * 1000, "markers_found": len(cands), "workspace_ok": crop is not None,
+            "proc_ms": (time.time() - t0) * 1000, "workspace_ok": crop is not None,
+            "markers_found": sum(1 for m in cands if getattr(m, "rejected", None) is None),
+            "markers_rejected": sum(1 for m in cands if getattr(m, "rejected", None)),
+            "markers_src": markers_src, "markers_why": markers_why,
             "marker_scale": scale, "keystone": V.keystone(ordered), "px_per_mm": px_mm, "mm_per_px": mm,
             "crop_px": self.bolt_crop_px, "brightness": float(grey.mean()),
             "clipped": float((img.max(axis=2) >= 250).mean()),
@@ -685,6 +692,29 @@ class VisionApp:
             self.scores, self.scores_t = self.scoreboard.table(), time.time()
         if s["view"] in BOLT_VIEWS:
             self.publish(self.render_bolt(s))
+
+    def bolt_markers(self, img):
+        """The Bolt's 4 workspace markers (8 Dec 2026): (ordered, cands, scale, source, reason).
+
+        The last good corners are the prior, so a set of marker-like blobs far from them (keyboard keys)
+        is refused. If this frame has no valid set but the saved corners still match the image (the camera
+        has not moved), they are held (source "held"); if they no longer match, the search runs afresh."""
+        c, info = self.bolt_mcache, {}
+        prior = c.pts if c.ready(img) else None
+        ordered, cands, scale = V.find_workspace_any_scale(img, self.ratio, prior=prior, info=info)
+        src = "found" if ordered else None
+        if ordered is None and prior is not None:
+            ok, _ = c.check(img)
+            if ok:
+                ordered = [V.FullResMarker(x, y, self.bolt_marker_r, "held") for x, y in c.pts]
+                src = "held"
+            else:
+                ordered, cands, scale = V.find_workspace_any_scale(img, self.ratio, info=info)
+                src = "found (camera moved)" if ordered else None
+        if src and src.startswith("found"):
+            c.update(img, ordered)
+            self.bolt_marker_r = int(np.median([m.radius for m in ordered]))
+        return ordered, cands, scale, src, (None if ordered else info.get("reason"))
 
     def placeholder(self, text, w=960, h=480):
         out = np.full((h, w, 3), 24, np.uint8)
@@ -726,7 +756,15 @@ class VisionApp:
         k = min(1.0, BOLT_VIEW_MAX_W / w)
         out = cv2.resize(img, (int(w * k), int(h * k)), interpolation=cv2.INTER_AREA) if k < 1 else img.copy()
         for m in b["cands"]:
-            cv2.circle(out, (int(m.cx_f * k), int(m.cy_f * k)), max(2, int(m.radius * k)), (0, 0, 255), 2)
+            # 8 Dec 2026: refused candidates (keyboard keys, ...) in grey with a cross, valid ones in red
+            c = (int(m.cx_f * k), int(m.cy_f * k))
+            if getattr(m, "rejected", None):
+                r = max(2, int(m.radius * k))
+                cv2.circle(out, c, r, (130, 130, 130), 1)
+                cv2.line(out, (c[0] - r, c[1] - r), (c[0] + r, c[1] + r), (130, 130, 130), 1)
+                cv2.line(out, (c[0] - r, c[1] + r), (c[0] + r, c[1] - r), (130, 130, 130), 1)
+            else:
+                cv2.circle(out, c, max(2, int(m.radius * k)), (0, 0, 255), 2)
         if b["ordered"]:
             pts = np.array([[m.cx_f * k, m.cy_f * k] for m in b["ordered"]], np.int32)
             cv2.polylines(out, [pts], True, (0, 220, 255), 1, cv2.LINE_AA)
@@ -750,7 +788,11 @@ class VisionApp:
                       (bx, max(14, by - 6)), 0.45, col)
         st = self.bolt_stats
         ks = st.get("keystone")
-        txt = (f"Femto Bolt {w}x{h} | workspace {'OK' if b['ordered'] else 'NOT found'} ({len(b['cands'])} markers)"
+        src = st.get("markers_src") or ""
+        txt = (f"Femto Bolt {w}x{h} | workspace {'OK' if b['ordered'] else 'NOT found'}"
+               + (" (held: a marker is hidden)" if src == "held" else "")
+               + f" ({st.get('markers_found', 0)} markers, {st.get('markers_rejected', 0)} refused)"
+               + (f" - {st['markers_why']}" if not b["ordered"] and st.get("markers_why") else "")
                + (f" | tilt {100 * ks:.0f}%" if ks is not None else "")
                + (f" | {st['px_per_mm']:.2f} px/mm" if st.get("px_per_mm") else ""))
         label(out, txt, (10, out.shape[0] - 12), 0.55, (0, 230, 0) if b["ordered"] else (60, 80, 255))

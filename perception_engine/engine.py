@@ -37,7 +37,7 @@ from pathlib import Path
 from datetime import datetime
 
 from messages import Detection
-from perception_engine import camera_map, fusion, pipeline, scoring
+from perception_engine import camera_map, fusion, pipeline, scoring, vision
 from perception_engine import trace as dtrace
 from perception_engine.profiles import (COLOURS, CROP_SHORT_PX_BOLT, SIZE_TOLERANCE, bolt_profile, colours_for,
                                         wrist_profile)
@@ -240,13 +240,18 @@ class PerceptionEngine:
         For a camera with a keystone limit (the Bolt): good markers are saved; when a frame's markers fail
         (hidden by the arm, or refused as implausible) the saved ones are used if the camera has not moved."""
         prof = self.profiles[camera]
-        v = pipeline.make_view(img, prof, geom["ratio"], geom["ws_short_mm"], colours, shape, tolerance, recovery,
-                               repair)
+        args = (prof, geom["ratio"], geom["ws_short_mm"], colours, shape, tolerance, recovery, repair)
         if prof.max_keystone is None or img is None:
-            return v
+            return pipeline.make_view(img, *args)
         cache = self._mcache.get(camera)
         if cache is None:
             cache = self._mcache[camera] = pipeline.MarkerCache(path=MARKER_DIR / f"{camera}_markers.npz")
+        if cache.pts is not None and not vision.corners_plausible(cache.pts, geom["ratio"], prof.max_keystone):
+            cache.pts = None      # saved before the 8 Dec checks and implausible: forget them
+        # 8 Dec 2026: the saved corners are also the prior, so a set of marker-like things far from them
+        # (keyboard keys, the base ring) is refused even if it happens to look like a workspace.
+        prior = cache.pts if cache.ready(img) else None
+        v = pipeline.make_view(img, *args, prior=prior)
         if v["crop"] is not None:
             cache.update(img, v["ordered"])
             return v
@@ -255,12 +260,17 @@ class PerceptionEngine:
             return v
         ok, info = cache.check(img)
         if not ok:
+            # the saved corners no longer match the image: the camera (or mat) moved, so look afresh
+            v2 = pipeline.make_view(img, *args)
+            if v2["crop"] is not None:
+                cache.update(img, v2["ordered"])
+                v2["markers_note"] = "saved markers out of place (camera moved?): new corners found and saved"
+                return v2
             v["error"] += (f"; saved markers not used: only {info['matched']} of 4 still in place "
                            f"(camera moved, or too many hidden)")
             v["cache_check"] = info
             return v
-        v2 = pipeline.make_view(img, prof, geom["ratio"], geom["ws_short_mm"], colours, shape, tolerance, recovery,
-                                repair, fixed=cache.pts)
+        v2 = pipeline.make_view(img, *args, fixed=cache.pts)
         v2["markers_error"], v2["cache_check"] = v["error"], info
         return v2
 

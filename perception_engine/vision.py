@@ -262,34 +262,179 @@ def _refine_marker(gray, m, k):
     return FullResMarker(cx0, cy0, r0, m.identifiant)
 
 
-def find_workspace_any_scale(img, ratio=1.0, require_ids=True, base_width=1920):
+# ---------------------------------------------------------------- marker validation (8 Dec 2026)
+#
+# pyniryo's finder accepts any blob with 3 or more contours sharing a centre, whatever their shape. On
+# the Bolt's wide view that includes keyboard keys (key gap, keycap, dished top, letter) and the robot
+# base's ring, and when a real marker is hidden or missed one of them was taken in its place, which
+# skewed the workspace (synthetic test: corner error 460-1230 px). Two checks fix that:
+#   1. each candidate must look like a Niryo marker: at least three concentric contours must be
+#      ellipses, the largest spanning most of the marker (the very outermost can merge with the mat's
+#      dark border, so it is not required). The test is area / minimum-area-rectangle area, which is
+#      pi/4 = 0.785 for any circle or ellipse (so camera tilt does not matter), 1.0 for a square and
+#      about 0.9-0.95 for a rounded keycap. Measured: real markers 0.76-0.86 on every Bolt snapshot in
+#      the repo (960x540 to 3840x2160, incl. the strongly tilted bolt_probe view); drawn keyboard keys
+#      0.90-1.00 or below 0.45 (a letter O inside a key is round but only ~1/3 of the key's size).
+#   2. the 4 chosen must form a plausible workspace: one odd id, a convex quadrilateral, keystone and
+#      aspect within limits, marker radii alike, and (if given) close to the last good corners.
+# pyniryo's own choice among 5-6 candidates (determinant nearest 1) prefers the smallest quadrilateral,
+# so it is replaced by select_workspace() here. The wrist camera path (find_workspace) is unchanged.
+
+MARKER_FILL_RANGE = (0.70, 0.88)  # contour area / min-area-rect area; ellipse pi/4, square 1.0
+MARKER_MIN_RINGS = 3           # elliptical concentric contours (a letter O or 0 on a key gives 2)
+MARKER_MIN_OUTER = 0.55        # the largest of them spans at least this fraction of the marker radius
+MARKER_MAX_RADIUS_RATIO = 1.35 # largest / smallest marker radius among the 4 (same printed size)
+WS_MAX_KEYSTONE = 0.15        # same limit as profiles.BOLT_MAX_KEYSTONE
+WS_MAX_ASPECT_ERR = 0.25      # measured width/height vs the workspace ratio
+WS_MAX_PRIOR_SHIFT = 0.10     # fraction of the workspace side a corner may move from the prior
+MAX_SELECT_CANDIDATES = 12    # C(12, 4) = 495 combinations at most
+
+
+def marker_rings(gray, cx, cy, r, k=1.0):
+    """Concentric contours round (cx, cy) on the full-resolution grey image: [(radius_px, fill)], largest first.
+
+    fill = contour area / area of its minimum-area rectangle (pi/4 for an ellipse, 1.0 for a square)."""
+    half = int(r * 1.4 + 4)
+    h, w = gray.shape[:2]
+    x0, y0 = max(0, int(cx) - half), max(0, int(cy) - half)
+    roi = gray[y0:min(h, int(cy) + half + 1), x0:min(w, int(cx) + half + 1)]
+    if roi.size == 0:
+        return []
+    block = max(3, int(round(15 * k)) | 1)
+    th = cv2.adaptiveThreshold(roi, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, block, 25)
+    out = []
+    for c in cv2.findContours(th, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)[-2]:
+        (x, y), rad = cv2.minEnclosingCircle(c)
+        if not (0.3 * r <= rad <= 1.3 * r + 2) or rad < 3:
+            continue
+        if math.hypot(x + x0 - cx, y + y0 - cy) > max(3 * k + 1, 0.1 * r):
+            continue
+        (_, _), (rw, rh), _ = cv2.minAreaRect(c)
+        out.append((float(rad), float(cv2.contourArea(c)) / max(rw * rh, 1e-6)))
+    return sorted(out, reverse=True)
+
+
+def marker_check(gray, cx, cy, r, k=1.0):
+    """(roundness, reason): roundness is 1 - |fill - pi/4| of the largest elliptical ring (1.0 = a perfect
+    ellipse, 0 if none); reason is None for a plausible Niryo marker, else why it was refused."""
+    rings = marker_rings(gray, cx, cy, r, k)
+    lo, hi = MARKER_FILL_RANGE
+    round_rings = [(rad, f) for rad, f in rings if lo <= f <= hi]
+    if len(round_rings) < MARKER_MIN_RINGS:
+        return 0.0, f"{len(round_rings)} round rings"
+    rad, f = round_rings[0]
+    if rad < MARKER_MIN_OUTER * r:
+        # e.g. a letter O on a keycap: round, but small inside a square outline
+        return 0.0, f"round rings only in the middle ({rad / r:.0%} of the radius)"
+    return 1.0 - abs(f - math.pi / 4), None
+
+
+def _pts(ms):
+    return [np.array(m.center_f() if hasattr(m, "center_f") else m.get_center(), float) for m in ms]
+
+
+def workspace_geometry(ordered, ratio=1.0):
+    """{"keystone", "aspect_err", "radius_ratio", "side_px", "convex"} for 4 ordered markers."""
+    p = _pts(ordered)
+    side = [float(np.linalg.norm(p[i] - p[(i + 1) % 4])) for i in range(4)]
+    a = abs(side[0] - side[2]) / max(side[0], side[2], 1e-6)
+    b = abs(side[1] - side[3]) / max(side[1], side[3], 1e-6)
+    w, h = (side[0] + side[2]) / 2, (side[1] + side[3]) / 2
+    def _cross(u, v):
+        return float(u[0] * v[1] - u[1] * v[0])
+    cross = [_cross(p[(i + 1) % 4] - p[i], p[(i + 2) % 4] - p[(i + 1) % 4]) for i in range(4)]
+    radii = [max(1.0, float(m.get_radius())) for m in ordered]
+    return {"keystone": max(a, b), "aspect_err": abs((w / max(h, 1e-6)) / ratio - 1.0),
+            "radius_ratio": max(radii) / min(radii), "side_px": (w + h) / 2,
+            "convex": all(c > 0 for c in cross) or all(c < 0 for c in cross)}
+
+
+def corners_plausible(pts, ratio=1.0, max_keystone=WS_MAX_KEYSTONE):
+    """True if 4 saved corner centres [[x, y], ...] pass the same geometry checks as a fresh detection.
+
+    Used on saved corners before they are trusted (a file written before 8 Dec 2026 may hold corners
+    that included a keyboard key)."""
+    if pts is None or len(pts) != 4:
+        return False
+    g = workspace_geometry([FullResMarker(x, y, 20, None) for x, y in pts], ratio)
+    return g["convex"] and g["keystone"] <= max_keystone and g["aspect_err"] <= WS_MAX_ASPECT_ERR
+
+
+def select_workspace(cands, ratio=1.0, prior=None, require_ids=True, max_keystone=WS_MAX_KEYSTONE):
+    """The best 4 of the validated candidates as a workspace, in pyniryo's corner order, or (None, reason).
+
+    prior: the last good 4 corner centres [[x, y], ...] (same order). With a prior, a set whose corners
+    moved more than WS_MAX_PRIOR_SHIFT of the side is refused; the camera is fixed, so a jump means a
+    wrong marker (the caller drops the prior once the camera is known to have moved)."""
+    import itertools
+    if len(cands) < 4:
+        return None, f"{len(cands)} valid markers"
+    pool = sorted(cands, key=lambda m: -getattr(m, "roundness", 1.0))[:MAX_SELECT_CANDIDATES]
+    best, best_score, why = None, None, "no plausible set of 4"
+    for combo in itertools.combinations(pool, 4):
+        ordered = sort_markers_detection(list(combo))
+        if require_ids and not markers_id_ordered(ordered):
+            why = "no set with one odd marker"
+            continue
+        g = workspace_geometry(ordered, ratio)
+        if not g["convex"] or g["keystone"] > max_keystone or g["aspect_err"] > WS_MAX_ASPECT_ERR \
+                or g["radius_ratio"] > MARKER_MAX_RADIUS_RATIO:
+            why = (f"geometry implausible (keystone {g['keystone']:.0%}, aspect {g['aspect_err']:.0%}, "
+                   f"radii x{g['radius_ratio']:.1f})")
+            continue
+        score = g["keystone"] + g["aspect_err"] + 0.1 * (g["radius_ratio"] - 1.0)
+        if prior is not None:
+            shift = max(float(np.linalg.norm(a - np.asarray(b, float))) for a, b in zip(_pts(ordered), prior))
+            if shift > WS_MAX_PRIOR_SHIFT * g["side_px"]:
+                why = f"corners moved {shift:.0f} px from the last good ones"
+                continue
+            score += shift / g["side_px"]
+        if best_score is None or score < best_score:
+            best, best_score = ordered, score
+    return (best, None) if best is not None else (None, why)
+
+
+def find_workspace_any_scale(img, ratio=1.0, require_ids=True, base_width=1920, prior=None,
+                             max_keystone=WS_MAX_KEYSTONE, info=None):
     """find_workspace() for a camera of any resolution or distance (used for the second camera).
 
-    Tries scales from base_width/width upwards and downwards until pyniryo's finder sees the 4
-    markers (with an id-based corner order if require_ids). Returns (ordered, candidates, scale):
-    ordered holds FullResMarker objects in full-resolution pixels (or None), candidates are the
-    marker-like blobs at the scale that was used (scaled back up, for drawing), scale is the
-    factor the image was shrunk by (1.0 = full resolution).
+    Tries scales from base_width/width upwards and downwards until pyniryo's finder sees 4 valid
+    markers forming a plausible workspace (with an id-based corner order if require_ids). Returns
+    (ordered, candidates, scale): ordered holds FullResMarker objects in full-resolution pixels (or None),
+    candidates are the marker-like blobs at the scale that was used (scaled back up, for drawing; each has
+    .rejected = None or the reason it was refused), scale is the factor the image was shrunk by.
+    prior: last good corners (see select_workspace). info: optional dict, gets "reason" on failure.
     """
     h, w = img.shape[:2]
     first = min(1.0, base_width / float(w))
     scales = [first] + [s for s in (1.0, 0.75, 0.5, 1 / 3, 0.25) if abs(s - first) > 0.05 and s * w >= 480]
-    gray = None
-    last_cands, last_scale = [], first
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    last_cands, last_scale, reason = [], first, "no marker-like blobs"
     for s in scales:
-        small = img if s >= 0.999 else cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
-        ordered, cands = find_workspace(small, ratio)
-        k = 1.0 / s
-        if cands:
-            last_cands = [FullResMarker(c.cx * k, c.cy * k, c.radius * k, getattr(c, "identifiant", None))
-                          for c in cands]
-            last_scale = s
-        if ordered is None or (require_ids and not markers_id_ordered(ordered)):
+        small = gray if s >= 0.999 else cv2.resize(gray, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        thresh = cv2.adaptiveThreshold(small, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 15, 25)
+        raw = find_markers_from_img_thresh(thresh) or []
+        if not raw:
             continue
-        if gray is None:
-            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        refined = [_refine_marker(gray, m, k) for m in ordered]
-        return refined, last_cands, s
+        k = 1.0 / s
+        cands = []
+        for c in raw:
+            fm = FullResMarker(c.cx * k, c.cy * k, c.radius * k, getattr(c, "identifiant", None))
+            fm.roundness, fm.rejected = marker_check(gray, fm.cx_f, fm.cy_f, fm.radius, k)
+            fm.src = c
+            cands.append(fm)
+        last_cands, last_scale = cands, s
+        good = [c for c in cands if c.rejected is None]
+        ordered, reason = select_workspace(good, ratio, prior, require_ids, max_keystone)
+        if ordered is None:
+            continue
+        chosen = {id(m) for m in ordered}
+        for c in good:
+            if id(c) not in chosen:
+                c.rejected = "not part of the workspace"
+        return [_refine_marker(gray, m.src, k) for m in ordered], cands, s
+    if info is not None:
+        info["reason"] = reason
     return None, last_cands, last_scale
 
 
