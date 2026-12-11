@@ -126,3 +126,16 @@ Backups of the changed files are in `_backup_20261202_1420/`. Self-test: 29 chec
 - **`scripts/compare_pipelines.py`**: offline comparison with ThirdYearProject's pipeline on the saved
   frames, clean and degraded (+ recovery on whole frame vs crop). Writes `logs/compare/`. Results and
   write-up: the doc "Perception engine vs original pipeline".
+
+## Blanket sweep (11 Dec 2026)
+
+`runTrials.py --sweep`: every piece (`--pieces`, default all six) `--per-piece` times (default 3) in a
+shuffled order, each trial at a random spot on the mat and, for squares, a random rotation (0-89 deg).
+Before each trial it prints where to put the piece (mm from marker 1 along the m1->m2 and m1->m4 edges,
+the turn, a small text map); `--point` also hovers the gripper `--point-height` mm (default 50) over the
+spot. Spots stay `--margin` (default 0.2 of the mat, ~34 mm) in from the marker lines. The seed is printed
+and logged (`sweep_plan` event in `logs/engine/<date>.jsonl`): the same `--seed` repeats the same pieces,
+spots and angles, e.g. under other lighting. results.csv columns are unchanged; notes start with
+`sweep 3/18 spot 62,31 mm rel 0.365,0.182 yaw 35 m1` and carry `spot_err`, how far the detection was
+from the asked-for spot (includes hand placement error). The end of the run prints success by piece,
+by region (centre, m1..m4 quarter) and by square angle. Offline check: `python3 scripts/selftest_sweep.py`.

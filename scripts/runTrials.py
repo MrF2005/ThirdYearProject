@@ -25,11 +25,26 @@ Second camera (Orbbec Femto Bolt above the mat, added 1 Dec 2026):
                         pick uses the camera with the higher score. Scores, both cameras'
                         estimates and the outcome go to logs/engine/<date>.jsonl.
     python3 scripts/runTrials.py --trials 10 --condition dual_baseline --shape square --color red --speed 50 --perception dual
+Blanket sweep (--sweep, 11 Dec 2026): every piece (or --pieces ...) --per-piece times in a shuffled
+order, each trial at a random spot on the mat and, for squares, a random rotation (random_placement.py).
+Before each trial it prints where to put the piece (mm from marker 1 along the mat edges, the rotation,
+and a small map); --point also hovers the gripper over the spot so the piece can go straight under it.
+Spots stay --margin (default 0.2 of the mat) in from the marker lines, inside the calibrated workspace.
+The seed is printed and logged: the same --seed gives the same pieces, spots and angles (repeat a sweep
+under other lighting). Notes get 'sweep 3/18 spot 62,31 mm rel 0.365,0.182 yaw 35 m1' and 'spot_err',
+how far the detection was from the asked-for spot (includes hand placement error, smaller with --point).
+    python3 scripts/runTrials.py --sweep --perception dual --speed 50
+    python3 scripts/runTrials.py --sweep --per-piece 5 --seed 7 --point --condition sweep_lights_off --perception dual
+    python3 scripts/runTrials.py --sweep --pieces red_square blue_circle --per-piece 4 --perception dual
+At each placement prompt: Enter = go, s = skip this trial (not logged), q = quit.
+
 Options: --frames N (frames per camera per detection; default 5 for dual, 1 for local/bolt, as before),
 --min-score 0 (dual: refuse to pick below this score). The Bolt's resolution is set on the engine.
 """
 import argparse
 import csv
+import math
+import random
 import time
 from datetime import datetime
 from pathlib import Path
@@ -50,6 +65,7 @@ from perception_engine.client import EnginePerception, log_trial, run_tag
 from task_logic import TaskLogic
 from execution import Executor, record_pose, ensure_ready
 import trial_log
+import random_placement as rp
 
 RESULTS_FILE = Path("results.csv")
 UNLIMITED = 10 ** 6
@@ -119,6 +135,46 @@ def matches(det, shape, colours):
     return (shape == "any" or got_shape == shape) and (colours[0] == "any" or got_colour == colours[0])
 
 
+def mat_size_mm(robot, workspace):
+    """(m1->m2, m1->m4) edge lengths in mm from the robot's workspace corners; (170, 170) if unavailable."""
+    try:
+        p = {uv: robot.get_target_pose_from_rel(workspace, 0.0, uv[0], uv[1], 0.0) for uv in ((0, 0), (1, 0), (0, 1))}
+        d = lambda a, b: math.hypot(p[a].x - p[b].x, p[a].y - p[b].y) * 1000
+        return d((0, 0), (1, 0)), d((0, 0), (0, 1))
+    except Exception as e:
+        print(f"  (could not read the workspace size, assuming 170 x 170 mm: {e})")
+        return 170.0, 170.0
+
+
+def spot_robot_xy(robot, workspace, trial):
+    """The asked-for spot in robot mm (x, y), or None."""
+    try:
+        p = robot.get_target_pose_from_rel(workspace, 0.0, trial["u"], trial["v"], 0.0)
+        return p.x * 1000, p.y * 1000
+    except Exception:
+        return None
+
+
+def point_at_spot(robot, args, trial):
+    """Hover the gripper --point-height mm above the spot, turned to the square's angle."""
+    yaw = math.radians(trial["yaw_deg"] or 0)
+    pose = robot.get_target_pose_from_rel(args.workspace, args.point_height / 1000.0, trial["u"], trial["v"], yaw)
+    robot.move_pose(pose)
+
+
+def sweep_prompt(robot, args, trial, size_mm):
+    """Show the placement (and hover over it with --point). Returns 'go', 'skip' or 'quit'."""
+    print(rp.instructions(trial, size_mm))
+    if args.point:
+        try:
+            point_at_spot(robot, args, trial)
+            print(f"  Gripper is {args.point_height:.0f} mm above the spot: put the piece centred under it.")
+        except Exception as e:
+            print(f"  (could not hover over the spot: {e}; place it by the numbers)")
+    a = input("Enter when placed (s = skip, q = quit): ").strip().lower()
+    return {"q": "quit", "s": "skip"}.get(a, "go")
+
+
 def make_logic(args):
     logic = TaskLogic(args.dx, args.dy)
     if args.bolt_dx is not None or args.bolt_dy is not None:
@@ -148,6 +204,18 @@ def trials(robot, args, perception):
     trial_log.log_event("run_start", {"script": "runTrials.py", "args": vars(args), "version": trial_log.version(),
                                      "pick_offsets_mm": logic.offsets, "engine_describe": perception.describe()})
 
+    sweep, size_mm = None, None
+    if args.sweep:
+        sweep = rp.build_plan(args.pieces, args.per_piece, args.seed, args.margin)
+        for t in sweep:
+            t["of"] = len(sweep)
+        args.trials = len(sweep)
+        size_mm = mat_size_mm(robot, args.workspace)
+        print(f"Sweep: {len(sweep)} trials ({len(args.pieces)} pieces x {args.per_piece}), seed {args.seed}, "
+              f"margin {args.margin}, mat {size_mm[0]:.0f} x {size_mm[1]:.0f} mm. Same --seed repeats it.")
+        trial_log.log_event("sweep_plan", {"seed": args.seed, "margin": args.margin, "mat_mm": size_mm,
+                                           "condition": args.condition, "plan": sweep})
+
     trial_log.prepare_results(RESULTS_FILE)
     new_file = not RESULTS_FILE.exists()
     with RESULTS_FILE.open("a", newline="") as f:
@@ -160,7 +228,17 @@ def trials(robot, args, perception):
             i += 1
             total = "" if args.interactive and args.trials == UNLIMITED else f"/{args.trials}"
             print(f"\n--- Trial {i}{total} ({args.condition}) ---")
-            if args.interactive:
+            trial = None
+            if sweep is not None:
+                trial = sweep[i - 1]
+                shape, colours = trial["shape"], [trial["colour"]]
+                answer = sweep_prompt(robot, args, trial, size_mm)
+                if answer == "quit":
+                    break
+                if answer == "skip":
+                    continue
+                perception.set_target(shape, colours)
+            elif args.interactive:
                 target = ask_target(target)
                 if target is None:
                     break
@@ -203,7 +281,11 @@ def trials(robot, args, perception):
                                notes=(f"[{args.perception}] " + plan.note + (" | " + det.note if det.note else "")).strip())
                     print(f"  Detected {det.color} {det.shape} at "
                           f"({row['est_x_mm']}, {row['est_y_mm']}, {row['est_z_mm']}) mm")
-                    if args.interactive and not matches(det, shape, colours):
+                    if trial is not None:
+                        spot = spot_robot_xy(robot, args.workspace, trial)
+                        if spot:
+                            row["notes"] += f" | spot_err {math.hypot(row['est_x_mm'] - spot[0], row['est_y_mm'] - spot[1]):.1f} mm"
+                    if (args.interactive or trial is not None) and not matches(det, shape, colours):
                         print(f"  WARNING: asked for {colours[0]} {shape}, detected {det.color} {det.shape}")
                         row["notes"] += " | WRONG PIECE"
                     attempted = True
@@ -222,6 +304,8 @@ def trials(robot, args, perception):
                 row["success"] = 0 if attempted else ""
             finally:
                 row["total_s"] = round(time.time() - t_start, 2)
+                if trial is not None:
+                    row["notes"] = (rp.notes_tag(trial, size_mm) + " | " + row["notes"]).strip(" |")
                 note = input("  Optional note (Enter to skip): ").strip()
                 if note:
                     row["notes"] = (row["notes"] + " " + note).strip()
@@ -245,6 +329,11 @@ def trials(robot, args, perception):
                 by_target.setdefault(target_label(r["shape_filter"], r["color_filter"]), []).append(int(r["success"]))
             for t, v in sorted(by_target.items()):
                 print(f"  {t:14s} {sum(v)}/{len(v)}")
+    if args.sweep:
+        mine = [r for r in rows if r.get("session_id") == trial_log.SESSION_ID]
+        print(f"This sweep (seed {args.seed}): {sum(int(r['success']) for r in mine)}/{len(mine)} successful")
+        for line in rp.summarise(mine):
+            print("  " + line)
 
 
 def main():
@@ -287,16 +376,46 @@ def main():
     ap.add_argument("--no-require-4k", dest="require_4k", action="store_false",
                     help="pick even if the Bolt delivers smaller frames than the engine asked for")
     ap.add_argument("--no-repair", action="store_true", help="do not retry pieces the strict colour mask cut up")
+    sw = ap.add_argument_group("blanket sweep (random spot and rotation per trial)")
+    sw.add_argument("--sweep", action="store_true",
+                    help="every piece --per-piece times, shuffled, each at a random spot (and angle for squares)")
+    sw.add_argument("--pieces", nargs="+", default=rp.ALL_PIECES, metavar="PIECE",
+                    help="pieces in the sweep, e.g. red_square blue_circle (default: all six)")
+    sw.add_argument("--per-piece", type=int, default=3, help="trials per piece (default 3)")
+    sw.add_argument("--seed", type=int, help="seed for the order, spots and angles (default: random, printed)")
+    sw.add_argument("--margin", type=float, default=rp.DEFAULT_MARGIN,
+                    help=f"keep spots this fraction of the mat in from the marker lines (default {rp.DEFAULT_MARGIN})")
+    sw.add_argument("--point", action="store_true", help="hover the gripper over each spot while you place the piece")
+    sw.add_argument("--point-height", type=float, default=50.0, help="--point: mm above the mat (default 50)")
     trial_log.add_light_args(ap)
     args = ap.parse_args()
+    if args.sweep:
+        if args.interactive or args.record:
+            ap.error("--sweep cannot be combined with -i or --record")
+        if args.trials is not None:
+            ap.error("--sweep sets the number of trials itself: use --per-piece")
+        if args.shape is not None or args.color is not None:
+            print("Note: --shape/--color are ignored with --sweep; use --pieces.")
+        try:
+            args.pieces = ["_".join(rp.parse_piece(p)) for p in args.pieces]
+            rp.build_plan(args.pieces, 1, 0, args.margin)
+        except ValueError as e:
+            ap.error(str(e))
+        if args.per_piece < 1:
+            ap.error("--per-piece must be at least 1")
+        if args.point_height < 30:
+            ap.error("--point-height below 30 mm risks touching the piece")
+        if args.seed is None:
+            args.seed = random.randrange(10 ** 6)
+        args.shape, args.color = "any", ["any"]
     if args.trials is None:
         args.trials = UNLIMITED if args.interactive else 10
     if args.condition is None:
-        args.condition = "scene" if args.interactive else "baseline"
+        args.condition = "sweep" if args.sweep else ("scene" if args.interactive else "baseline")
     if args.interactive:
         if args.shape is not None or args.color is not None:
             print("Note: --shape/--color are ignored with -i; you type the target before each trial.")
-    elif not args.record and (args.shape is None or args.color is None):
+    elif not args.record and not args.sweep and (args.shape is None or args.color is None):
         ap.error("give the piece with --shape (square, circle or any) and --color (red, green, blue or any), "
                  "or use -i to type the target each trial")
     args.shape = args.shape or "any"
